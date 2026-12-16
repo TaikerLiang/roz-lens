@@ -1,0 +1,58 @@
+import argparse
+import os
+import socket
+from pathlib import Path
+
+import uvicorn
+
+from .api import create_app
+from .credentials import TokenStore, secure_backend
+from .db import Database
+from .git import GitStore
+from .service import Service
+
+STATIC = Path(__file__).resolve().parent.parent / "frontend" / "dist"
+
+
+def build(home: Path, demo=False, new_revision=False, ca_file=None):
+    if demo:
+        home = home / "demo"
+    home.mkdir(parents=True, exist_ok=True, mode=0o700)
+    os.chmod(home, 0o700)
+    db = Database(home / "review.db")
+    if not demo:
+        return Service(db, GitStore(home / "repositories"), TokenStore(secure_backend()), ca_file)
+    from .demo import PROJECT, TOKEN, Demo
+    tokens = TokenStore(None)  # the demo never touches the system credential store
+    tokens.set("demo", TOKEN, remember=False)
+    service = Service(db, GitStore(home / "repositories", protocol="file"), tokens, demo=Demo(home, new_revision))
+    with db.write() as c:
+        c.execute("INSERT OR IGNORE INTO repository(instance, project) VALUES('demo', ?)", (PROJECT,))
+    return service
+
+
+def main():
+    p = argparse.ArgumentParser(prog="workbench", description="Personal code review workbench for GitLab. Runs on this computer only.")
+    p.add_argument("--demo", action="store_true", help="use built-in synthetic data; contacts no server")
+    p.add_argument("--demo-new-revision", action="store_true", help="like --demo, after someone pushed a new commit to !42")
+    p.add_argument("--port", type=int, default=8765)
+    p.add_argument("--home", type=Path, default=Path.home() / ".review-workbench", help="where drafts and repositories are kept")
+    p.add_argument("--ca-file", help="company CA certificate, if GitLab needs one")
+    a = p.parse_args()
+    if not (STATIC / "index.html").exists():
+        raise SystemExit("The interface has not been built yet. See 'Set up' in README.md.")
+    sock = socket.socket()
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    try:
+        sock.bind(("127.0.0.1", a.port))
+    except OSError:
+        raise SystemExit(f"Port {a.port} is already in use. Try --port {a.port + 1}.") from None
+    demo = a.demo or a.demo_new_revision
+    service = build(a.home.expanduser(), demo, a.demo_new_revision, a.ca_file)
+    print(f"\n  Review Workbench{' (demo data)' if demo else ''}\n  Open  http://127.0.0.1:{a.port}\n", flush=True)
+    app = create_app(service, a.port, lambda code: print(f"  Access code: {code[:4]}-{code[4:]}  (works once)", flush=True), STATIC)
+    uvicorn.Server(uvicorn.Config(app, log_level="warning", access_log=False, server_header=False, timeout_graceful_shutdown=2)).run(sockets=[sock])
+
+
+if __name__ == "__main__":
+    main()

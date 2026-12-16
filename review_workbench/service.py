@@ -1,0 +1,350 @@
+"""Review logic: opening merge requests, pinned revisions, discussions, local drafts and progress."""
+import json
+import re
+import threading
+from datetime import UTC, datetime
+from functools import lru_cache
+from urllib.parse import unquote, urlsplit
+
+from . import git
+from .diffmap import FileDiff, Unverified
+from .gitlab import PROJECT, GitLabError, ReadClient, check_origin, check_ssh_url
+
+MR_FIELDS = ("iid", "title", "description", "state", "draft", "source_branch", "target_branch", "web_url", "created_at", "updated_at", "labels")
+
+
+class AppError(Exception):
+    def __init__(self, status, code, message):
+        super().__init__(message)
+        self.status, self.code, self.message = status, code, message
+
+
+def now():
+    return datetime.now(UTC).isoformat(timespec="seconds")
+
+
+def person(u):
+    return {"name": (u or {}).get("name", "Unknown"), "username": (u or {}).get("username", "")}
+
+
+# Commits are immutable, so these results never go stale.
+changed_files = lru_cache(64)(git.files)
+commit_list = lru_cache(64)(git.commits)
+
+
+class Service:
+    def __init__(self, db, store, tokens, ca_file=None, demo=None):
+        self.db, self.store, self.tokens, self.ca_file, self.demo = db, store, tokens, ca_file, demo
+        self._verified, self._diffs, self._lock = set(), {}, threading.Lock()
+
+    # --- setup ---------------------------------------------------------------------------------------------------
+    def setting(self, key):
+        row = self.db.one("SELECT value FROM setting WHERE key=?", key)
+        return json.loads(row["value"]) if row else None
+
+    def put_setting(self, key, value):
+        with self.db.write() as c:
+            c.execute("INSERT INTO setting VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, json.dumps(value)))
+
+    @property
+    def instance(self):
+        """Stable name of the configured GitLab. The demo server's port changes, its identity does not."""
+        return "demo" if self.demo else (self.setting("gitlab") or {}).get("url")
+
+    @property
+    def url(self):
+        return self.demo.url if self.demo else self.instance
+
+    def status(self):
+        g = self.setting("gitlab") or {}
+        return dict(demo=bool(self.demo), url=self.demo.public_url if self.demo else g.get("url"), ssh_host=g.get("ssh_host"),
+                    token=bool(self.instance and self.tokens.get(self.instance)), can_remember=self.tokens.can_remember)
+
+    def configure(self, url, ssh_host):
+        if self.demo:
+            raise AppError(409, "demo", "The demo uses its own built-in GitLab data.")
+        try:
+            origin = check_origin(url)
+        except ValueError as e:
+            raise AppError(400, "bad_url", str(e)) from None
+        if ssh_host and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.\-]*", ssh_host):
+            raise AppError(400, "bad_host", "Enter the SSH host as a plain host name.")
+        self.put_setting("gitlab", {"url": origin.geturl(), "ssh_host": ssh_host or origin.hostname})
+
+    def set_token(self, token, remember):
+        if not self.instance:
+            raise AppError(409, "not_configured", "Set the GitLab address first.")
+        if not re.fullmatch(r"[\x21-\x7e]{8,255}", token):
+            raise AppError(400, "bad_token", "That does not look like a GitLab token.")
+        ReadClient(self.url, token, self.ca_file).verify_read_only()
+        self._verified.add(token)
+        return dict(saved=self.tokens.set(self.instance, token, remember))
+
+    def client(self):
+        token = self.instance and self.tokens.get(self.instance)
+        if not token:
+            raise AppError(401, "no_token", "Enter your GitLab token to continue.")
+        c = ReadClient(self.url, token, self.ca_file)
+        if token not in self._verified:  # a remembered token may have changed since it was saved
+            c.verify_read_only()
+            self._verified.add(token)
+        return c
+
+    # --- repositories and merge requests ---------------------------------------------------------------------------
+    def repositories(self):
+        return self.db.all("SELECT id, project FROM repository WHERE instance=? ORDER BY project", self.instance)
+
+    def add_repository(self, project):
+        project = project.strip().strip("/")
+        if not PROJECT.fullmatch(project):
+            raise AppError(400, "bad_project", "Enter the project path, such as group/subgroup/project.")
+        path = self.client().get("project", project=project)[0]["path_with_namespace"]
+        with self.db.write() as c:
+            c.execute("INSERT OR IGNORE INTO repository(instance, project) VALUES(?,?)", (self.instance, path))
+        return self.repositories()
+
+    def remove_repository(self, repo_id):
+        with self.db.write() as c:
+            c.execute("DELETE FROM repository WHERE id=? AND instance=?", (repo_id, self.instance))
+
+    def merge_requests(self, repo_id, state, page):
+        repo = self.db.one("SELECT project FROM repository WHERE id=? AND instance=?", repo_id, self.instance)
+        if not repo:
+            raise AppError(404, "not_found", "That repository is not in your list.")
+        items, following = self.client().page("mr_list", page=page, project=repo["project"], state=state)
+        return dict(project=repo["project"], next=following, items=[
+            {**{k: m.get(k) for k in ("iid", "title", "state", "draft", "source_branch", "target_branch", "updated_at")}, "author": person(m.get("author"))} for m in items])
+
+    def parse_mr_url(self, url):
+        base, u = urlsplit(self.status()["url"] or ""), urlsplit(url.strip())
+        if (u.scheme, u.netloc.lower()) != (base.scheme, base.netloc.lower()) or not u.path.startswith(base.path):
+            raise AppError(400, "wrong_host", "That link is not on your configured GitLab.")
+        m = re.fullmatch(r"/(.+?)(?:/-)?/merge_requests/(\d{1,9})(?:/.*)?", unquote(u.path[len(base.path):]))
+        if not m or not PROJECT.fullmatch(m[1]):
+            raise AppError(400, "bad_link", "That is not a merge request link.")
+        return m[1], int(m[2])
+
+    def open_mr(self, project, iid):
+        """Records the latest revision, then returns the one the user was already reviewing, if any."""
+        c, key = self.client(), dict(project=project, iid=iid)
+        info = c.get("project", project=project)[0]
+        mr = c.get("mr", **key)[0]
+        refs = mr.get("diff_refs") or {}
+        if not all(git.SHA.fullmatch(refs.get(k) or "") for k in ("base_sha", "start_sha", "head_sha")):
+            raise AppError(409, "no_diff", "GitLab has no diff for this merge request yet.")
+        ids = (self.instance, project, iid, refs["base_sha"], refs["start_sha"], refs["head_sha"])
+        latest = self.db.one("SELECT id FROM revision WHERE instance=? AND project=? AND iid=? AND base_sha=? AND start_sha=? AND head_sha=?", *ids)
+        if self.demo:
+            remote = self.demo.remote
+        else:
+            try:
+                remote = check_ssh_url(info.get("ssh_url_to_repo"), self.setting("gitlab")["ssh_host"])
+            except ValueError:
+                raise AppError(409, "ssh_host", "GitLab gave an SSH address on a different host than the one configured.") from None
+        self.store.fetch_mr(self.instance, project, remote, iid, refs["base_sha"], refs["head_sha"])
+        snapshot = {**{k: mr.get(k) for k in MR_FIELDS}, "author": person(mr.get("author")), "fork": mr.get("source_project_id") != mr.get("target_project_id")}
+        if latest:
+            snapshot["diffs"] = json.loads(self.db.one("SELECT snapshot FROM revision WHERE id=?", latest["id"])["snapshot"])["diffs"]
+        else:
+            try:
+                snapshot["diffs"], _ = c.pages("mr_diffs", **key)
+            except GitLabError as e:
+                if e.code != "not_found":
+                    raise
+                snapshot["diffs"] = c.get("mr_changes", **key)[0]["changes"]
+            if c.get("mr", **key)[0].get("diff_refs") != refs:
+                raise AppError(409, "mr_moved", "The merge request changed while it was being opened. Please try again.")
+        versions, _ = c.pages("mr_versions", **key)
+        number = next((len(versions) - i for i, v in enumerate(versions) if v.get("head_commit_sha") == refs["head_sha"] and v.get("start_commit_sha") == refs["start_sha"]), None)
+        with self.db.write() as d:
+            d.execute("""INSERT INTO revision(instance, project, iid, base_sha, start_sha, head_sha, version, observed_at, snapshot) VALUES(?,?,?,?,?,?,?,?,?)
+                         ON CONFLICT DO UPDATE SET snapshot=excluded.snapshot, version=excluded.version""", (*ids, number, now(), json.dumps(snapshot)))
+            newest = d.execute("SELECT id FROM revision WHERE instance=? AND project=? AND iid=? AND base_sha=? AND start_sha=? AND head_sha=?", ids).fetchone()[0]
+            d.execute("INSERT OR IGNORE INTO session VALUES(?,?,?,?)", (self.instance, project, iid, newest))
+            current = d.execute("SELECT revision_id FROM session WHERE instance=? AND project=? AND iid=?", ids[:3]).fetchone()[0]
+            d.execute("INSERT INTO setting VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (f"latest:{project}!{iid}", json.dumps(newest)))
+        return dict(revision=current, latest=newest)
+
+    def use_revision(self, rev_id):
+        r = self._revision(rev_id)
+        with self.db.write() as c:
+            c.execute("UPDATE session SET revision_id=? WHERE instance=? AND project=? AND iid=?", (rev_id, r["instance"], r["project"], r["iid"]))
+
+    def recent(self):
+        rows = self.db.all("SELECT s.project, s.iid, r.id AS revision, r.snapshot FROM session s JOIN revision r ON r.id=s.revision_id WHERE s.instance=? ORDER BY r.observed_at DESC LIMIT 10", self.instance)
+        return [{**{k: r[k] for k in ("project", "iid", "revision")}, "title": json.loads(r["snapshot"])["title"]} for r in rows]
+
+    # --- one pinned revision ----------------------------------------------------------------------------------------
+    def _revision(self, rev_id):
+        r = self.db.one("SELECT * FROM revision WHERE id=? AND instance=?", rev_id, self.instance)
+        if not r:
+            raise AppError(404, "not_found", "That revision is not available.")
+        r["repo"] = self.store.path(r["instance"], r["project"])
+        return r
+
+    def revision(self, rev_id):
+        r = self._revision(rev_id)
+        snap = json.loads(r["snapshot"])
+        diffs = snap.pop("diffs")
+        all_revs = self.db.all("""SELECT r.id, r.version, r.head_sha, r.observed_at, (SELECT COUNT(*) FROM draft d WHERE d.revision_id=r.id) AS drafts
+                                  FROM revision r WHERE instance=? AND project=? AND iid=? ORDER BY r.id""", r["instance"], r["project"], r["iid"])
+        files = changed_files(r["repo"], r["base_sha"], r["head_sha"])
+        return dict(id=r["id"], project=r["project"], mr=snap, base_sha=r["base_sha"], start_sha=r["start_sha"], head_sha=r["head_sha"], version=r["version"],
+                    latest=self.setting(f"latest:{r['project']}!{r['iid']}"), revisions=all_revs, files=files, listed_by_gitlab=len(diffs),
+                    commits=commit_list(r["repo"], r["base_sha"], r["head_sha"]), viewed=[v["path"] for v in self.db.all("SELECT path FROM viewed WHERE revision_id=?", rev_id)],
+                    tabs=self.setting(f"tabs:{rev_id}"))
+
+    def _commit_range(self, r, commit):
+        if commit is None:
+            return r["base_sha"], r["head_sha"]
+        if commit not in {c["sha"] for c in commit_list(r["repo"], r["base_sha"], r["head_sha"])}:
+            raise AppError(404, "not_found", "That commit is not part of this revision.")
+        return git.parent(r["repo"], commit), commit
+
+    def commit_files(self, rev_id, commit):
+        r = self._revision(rev_id)
+        return changed_files(r["repo"], *self._commit_range(r, commit))
+
+    def _file(self, r, path, commit=None):
+        a, b = self._commit_range(r, commit)
+        f = next((f for f in changed_files(r["repo"], a, b) if f["path"] == path), None)
+        if not f:
+            raise AppError(404, "not_found", "That file is not changed here.")
+        return a, b, f
+
+    def _diff(self, r, path, commit=None, ignore_whitespace=False):
+        key = (r["id"], path, commit, ignore_whitespace)
+        if key not in self._diffs:
+            a, b, f = self._file(r, path, commit)
+            d = FileDiff(r["repo"], a, b, f, ignore_whitespace)
+            if commit is None and not ignore_whitespace:
+                entry = next((e for e in json.loads(r["snapshot"])["diffs"] if (e["old_path"], e["new_path"]) == (f["old_path"], f["new_path"])), None)
+                d.verify(entry)
+            with self._lock:
+                while len(self._diffs) >= 32:
+                    self._diffs.pop(next(iter(self._diffs)))
+                self._diffs[key] = d
+        return self._diffs[key]
+
+    def diff(self, rev_id, path, commit=None, ignore_whitespace=False):
+        r = self._revision(rev_id)
+        _, _, f = self._file(r, path, commit)
+        try:
+            d = self._diff(r, path, commit, ignore_whitespace)
+            # Positions always come from the full MR diff, whatever is being displayed.
+            canonical = d if commit is None and not ignore_whitespace else None if commit else self._diff(r, path)
+        except Unverified as e:
+            return dict(file=f, unavailable=str(e))
+        reason = "Drafts are not available while viewing a single commit." if canonical is None else canonical.reason
+        return dict(file=f, old_text=d.old_text, new_text=d.new_text, rows=[(x.kind, x.old, x.new) for x in d.rows], no_inline=reason,
+                    anchors={s: ranges(v) for s, v in canonical.anchors.items()} if canonical else {"old": [], "new": []})
+
+    def tree(self, rev_id):
+        r = self._revision(rev_id)
+        return git.tree(r["repo"], r["head_sha"])
+
+    def file(self, rev_id, path):
+        r = self._revision(rev_id)
+        raw = git.blob(r["repo"], r["head_sha"], path)
+        if b"\0" in raw[:8000]:
+            return dict(path=path, unavailable="This is a binary file.")
+        if len(raw) > 5 << 20:
+            return dict(path=path, unavailable="This file is larger than 5 MB and is not shown.")
+        return dict(path=path, text=re.sub(r"\r(?!\n)", "␍", git.text(raw)))
+
+    def search(self, rev_id, query, regex, case, glob):
+        r = self._revision(rev_id)
+        hits, truncated = git.search(r["repo"], r["head_sha"], query, regex, case, glob)
+        return dict(hits=hits, truncated=truncated)
+
+    # --- live GitLab data -------------------------------------------------------------------------------------------
+    def pipelines(self, rev_id):
+        r = self._revision(rev_id)
+        c = self.client()
+        items, _ = c.page("mr_pipelines", project=r["project"], iid=r["iid"])
+        if not items:
+            return dict(pipeline=None)
+        p = next((p for p in items if p.get("sha") == r["head_sha"]), items[0])
+        jobs, complete = c.pages("pipeline_jobs", project=r["project"], pipeline=p["id"], limit=5)
+        return dict(pipeline={k: p.get(k) for k in ("id", "status", "sha", "web_url")}, for_this_revision=p.get("sha") == r["head_sha"], jobs_complete=complete,
+                    jobs=[{k: j.get(k) for k in ("id", "name", "stage", "status", "web_url", "allow_failure")} for j in jobs])
+
+    def discussions(self, rev_id):
+        r = self._revision(rev_id)
+        threads, complete = self.client().pages("mr_discussions", project=r["project"], iid=r["iid"])
+        out = []
+        for t in threads:
+            notes = [n for n in t["notes"] if not n.get("system")]
+            if notes:
+                resolvable = [n for n in notes if n.get("resolvable")]
+                out.append(dict(id=t["id"], **self._place(r, notes[0].get("position")), resolvable=bool(resolvable), resolved=bool(resolvable) and all(n.get("resolved") for n in resolvable),
+                                notes=[dict(id=n["id"], author=person(n.get("author")), created_at=n["created_at"], edited=n.get("updated_at", n["created_at"]) != n["created_at"], body=n["body"]) for n in notes]))
+        return dict(threads=out, complete=complete)
+
+    def _place(self, r, p):
+        """Shows a thread inline only when its stored position lands exactly on one of our rows."""
+        if not p:
+            return dict(kind="general")
+        path, line = p.get("new_path") or p.get("old_path"), p.get("new_line") or p.get("old_line")
+        place = dict(kind="outdated", path=path, line=line, side="new" if p.get("new_line") else "old")
+        if p.get("position_type") == "text" and (p.get("base_sha"), p.get("head_sha")) == (r["base_sha"], r["head_sha"]):
+            try:
+                i = self._diff(r, path).locate(p)
+            except (Unverified, AppError, git.GitError):
+                i = None
+            place["kind"] = "unplaced" if i is None else "inline"
+            start = (p.get("line_range") or {}).get("start") or {}
+            place["start_line"] = start.get("new_line") or start.get("old_line")
+        elif (p.get("base_sha"), p.get("head_sha")) == (r["base_sha"], r["head_sha"]):
+            place["kind"] = "unplaced"
+        return place
+
+    # --- local drafts and progress ------------------------------------------------------------------------------------
+    def drafts(self, rev_id):
+        r = self._revision(rev_id)
+        return self.db.all("""SELECT d.id, d.revision_id, v.version, v.head_sha, d.path, d.start_side, d.start_line, d.end_side, d.end_line, d.excerpt, d.body, d.created_at, d.updated_at
+                              FROM draft d JOIN revision v ON v.id=d.revision_id WHERE v.instance=? AND v.project=? AND v.iid=? ORDER BY d.id""", r["instance"], r["project"], r["iid"])
+
+    def add_draft(self, rev_id, body, path=None, start=None, end=None):
+        r, position, excerpt = self._revision(rev_id), None, None
+        if path is not None:
+            try:
+                d = self._diff(r, path)
+                refs = {k: r[k] for k in ("base_sha", "start_sha", "head_sha")}
+                position = json.dumps(d.position(refs, start, end))
+                excerpt = "\n".join(x.text for x in d.rows[d.row(*start): d.row(*end) + 1][:12])
+            except Unverified as e:
+                raise AppError(409, "unverified_position", str(e)) from None
+        with self.db.write() as c:
+            t = now()
+            return c.execute("INSERT INTO draft(revision_id, path, start_side, start_line, end_side, end_line, position, excerpt, body, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                             (rev_id, path, *(start or (None, None)), *(end or (None, None)), position, excerpt, body, t, t)).lastrowid
+
+    def _own_draft(self, c, draft_id):
+        if not c.execute("SELECT 1 FROM draft d JOIN revision r ON r.id=d.revision_id WHERE d.id=? AND r.instance=?", (draft_id, self.instance)).fetchone():
+            raise AppError(404, "not_found", "That draft no longer exists.")
+
+    def edit_draft(self, draft_id, body):
+        with self.db.write() as c:
+            self._own_draft(c, draft_id)
+            c.execute("UPDATE draft SET body=?, updated_at=? WHERE id=?", (body, now(), draft_id))
+
+    def delete_draft(self, draft_id):
+        with self.db.write() as c:
+            self._own_draft(c, draft_id)
+            c.execute("DELETE FROM draft WHERE id=?", (draft_id,))
+
+    def set_viewed(self, rev_id, path, viewed):
+        self._file(self._revision(rev_id), path)
+        with self.db.write() as c:
+            c.execute("INSERT OR IGNORE INTO viewed VALUES(?,?)" if viewed else "DELETE FROM viewed WHERE revision_id=? AND path=?", (rev_id, path))
+
+
+def ranges(lines):
+    out = []
+    for n in sorted(lines):
+        if out and out[-1][1] == n - 1:
+            out[-1][1] = n
+        else:
+            out.append([n, n])
+    return out

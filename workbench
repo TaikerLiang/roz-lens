@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# Starts Review Workbench from this folder. Installs and downloads nothing.
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+[ -x "$root/.venv/bin/python" ] || { echo "Python packages are not installed yet. See 'Set up' in README.md."; exit 1; }
+cd "$root" && exec .venv/bin/python -m review_workbench "$@"

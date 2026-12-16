@@ -1,0 +1,47 @@
+:root {
+  color-scheme: light dark;
+  --bg: light-dark(#fdfcfa, #15191e); --panel: light-dark(#f4f2ed, #1b2026); --raised: light-dark(#ffffff, #232a32); --line: light-dark(#dedad1, #2e363f);
+  --ink: light-dark(#24262a, #d8dee5); --soft: light-dark(#66645d, #93a0ad); --accent: light-dark(#0d6468, #5cc2bd); --on-accent: light-dark(#ffffff, #0d1c1d);
+  --pick: light-dark(#dcebea, #213a3d); --draft: light-dark(#9a5208, #e6ab5c); --draft-bg: light-dark(#fdf3e3, #2e2619); --thread: light-dark(#3c5a9a, #93b1ee);
+  --add: light-dark(#1b7a3d, #5fc583); --del: light-dark(#b3312c, #f08a82); --add-bg: light-dark(#e0f3e3, #17372499); --del-bg: light-dark(#fbe6e3, #45201f99); --bad-bg: light-dark(#fdeceb, #3a2021);
+  --mono: ui-monospace, "SF Mono", Menlo, "Ubuntu Mono", "DejaVu Sans Mono", monospace;
+  font: 13px/1.45 system-ui, "Ubuntu", "Segoe UI", sans-serif; color: var(--ink); background: var(--bg);
+}
+:root[data-theme="light"] { color-scheme: light } :root[data-theme="dark"] { color-scheme: dark }
+* { box-sizing: border-box } html, body, #root { height: 100%; margin: 0 } [hidden] { display: none !important }
+h1 { font-size: 22px; margin: 0 0 16px; letter-spacing: -.01em } h2 { font-size: 13px; margin: 0 0 8px } p { margin: 0 0 8px }
+a { color: var(--accent) } code, .mono { font-family: var(--mono); font-size: .94em }
+button, input, select, textarea { font: inherit; color: inherit } input, select, textarea { background: var(--raised); border: 1px solid var(--line); border-radius: 5px; padding: 5px 8px }
+button { background: var(--raised); border: 1px solid var(--line); border-radius: 5px; padding: 4px 10px; cursor: pointer } button:hover:not(:disabled) { border-color: var(--soft) } button:disabled { opacity: .55; cursor: default }
+button.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600 } button.quiet { background: none; border-color: transparent; color: var(--soft); padding: 2px 6px }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px }
+.hint { color: var(--soft); font-weight: 400 } .grow { flex: 1 } .tag { border: 1px solid currentColor; border-radius: 4px; padding: 0 5px; font-size: 11px; font-weight: 600; color: var(--draft) }
+.check { display: inline-flex; gap: 6px; align-items: center; white-space: nowrap } .inline, .buttons { display: flex; gap: 6px } .inline input { flex: 1; min-width: 0 }
+.busy { color: var(--soft); padding: 12px } .notice { margin: 0; padding: 8px 12px; background: var(--draft-bg); border-bottom: 1px solid var(--line) } .notice.bad { background: var(--bad-bg); display: flex; gap: 12px; align-items: center } .notice p { margin: 0; flex: 1 }
+.gate { max-width: 440px; margin: 12vh auto 0; padding: 0 20px } .gate form { display: grid; gap: 6px } .gate label { font-weight: 600; margin-top: 8px } .gate label.check { font-weight: 400; white-space: normal; align-items: start } .gate .buttons, .gate form > button { margin-top: 10px; justify-self: start } .gate .notice { border: 0; border-radius: 5px }
+.code { font: 20px var(--mono); letter-spacing: .12em; text-transform: uppercase; padding: 8px 12px }
+.bar { display: flex; align-items: center; gap: 12px; padding: 0 12px; height: 42px; background: var(--panel); border-bottom: 1px solid var(--line) } .bar > * { white-space: nowrap } .bar > a { text-decoration: none } .title { overflow: hidden; text-overflow: ellipsis; font-size: 14px } .bar select { padding: 3px 6px }
+
+.home { height: 100%; overflow: auto } .home > main { max-width: 1040px; margin: 0 auto; padding: 32px 24px; display: grid; gap: 32px }
+.opener label { display: block; font-size: 17px; font-weight: 650; margin-bottom: 8px } .opener > div:first-of-type { display: flex; gap: 8px } .opener input { flex: 1; padding: 9px 12px; font-family: var(--mono) } .opener .notice { margin-top: 8px; border: 0; border-radius: 5px }
+.browse { display: grid; grid-template-columns: 300px minmax(0, 1fr); gap: 32px } ul { list-style: none; margin: 0; padding: 0 }
+.repos { margin-bottom: 12px } .repos li { display: flex; border-radius: 5px } .repos li.selected { background: var(--pick) } .repos button { border-color: transparent; background: none; text-align: left } .repos button:first-child { flex: 1; overflow: hidden; text-overflow: ellipsis }
+.heading { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px } .heading h2 { margin: 0 }
+.cards { border-top: 1px solid var(--line) } .cards li { border-bottom: 1px solid var(--line) } .cards button { width: 100%; text-align: left; background: none; border: 0; border-radius: 0; padding: 10px 8px; display: grid; gap: 2px } .cards button:hover { background: var(--pick) } .cards + button { margin-top: 10px }
+
+.workbench { height: 100%; display: grid; grid-template-rows: auto minmax(0, 1fr) } .workbench > .bar { grid-column: 1 / -1 }
+.side { background: var(--panel); display: flex; flex-direction: column; min-width: 0; overflow: hidden } .scroll { overflow: auto; flex: 1 }
+.divider { background: var(--panel); border-right: 1px solid var(--line); cursor: col-resize; touch-action: none } .divider.flip { border: 0; border-left: 1px solid var(--line) } .divider:hover, .divider:focus-visible { background: var(--accent) }
+.switch { display: flex; border-bottom: 1px solid var(--line); flex: none } .switch button { flex: 1; background: none; border: 0; border-radius: 0; border-bottom: 2px solid transparent; padding: 8px 4px; color: var(--soft); white-space: nowrap } .switch [aria-selected=true] { color: var(--ink); border-bottom-color: var(--accent); font-weight: 600 }
+.tree { padding: 4px 0 } .line { display: flex; align-items: center; content-visibility: auto; contain-intrinsic-height: 24px } .line.selected { background: var(--pick) } .line:hover:not(.selected), .row.dir:hover { background: var(--bg) }
+.row { display: flex; align-items: center; gap: 4px; flex: 1; width: 100%; min-width: 0; height: 24px; padding: 0 6px; background: none; border: 0; border-radius: 0; text-align: left } .row.dir { color: var(--soft) } .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap } .twist { width: 12px }
+.stats { flex: none; font: 11px var(--mono); padding-right: 8px; display: flex; gap: 5px } .stats i { font-style: normal } .stats abbr { text-decoration: none; font-weight: 700; width: 1ch; color: var(--soft) } .plus, .stats .added { color: var(--add) } .minus, .stats .deleted { color: var(--del) } .stats .renamed { color: var(--thread) }
+.centre { display: flex; flex-direction: column; min-width: 0; min-height: 0 } .empty { padding: 40px; text-align: center }
+.tabs { display: flex; overflow-x: auto; background: var(--panel); border-bottom: 1px solid var(--line); flex: none; scrollbar-width: thin } .tab { display: flex; align-items: center; border-right: 1px solid var(--line); flex: none } .tab.selected { background: var(--bg); box-shadow: inset 0 2px var(--accent) } .tab button { background: none; border: 0; border-radius: 0; padding: 7px 4px 7px 12px } .tab .quiet { padding: 4px 8px }
+.pane-frame { display: flex; flex-direction: column; flex: 1; min-height: 0 } .toolbar { display: flex; align-items: center; gap: 10px; padding: 5px 12px; border-bottom: 1px solid var(--line); flex: none } .path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left }
+.segmented { display: flex } .segmented button { border-radius: 0; margin-left: -1px; white-space: nowrap } .segmented button:first-child { border-radius: 5px 0 0 5px } .segmented button:last-child { border-radius: 0 5px 5px 0 } .segmented [aria-checked=true] { background: var(--pick); border-color: var(--accent); z-index: 1; font-weight: 600 }
+.editor { flex: 1; min-height: 0; display: flex } .editor:empty { display: none } .pane { flex: 1; min-width: 0; position: relative; overflow: hidden } .pane + .pane { border-left: 1px solid var(--line) }
+.row-add { background: var(--add-bg) } .row-del { background: var(--del-bg) } .row-picked { background: color-mix(in srgb, var(--draft) 22%, transparent) } .row-picked-margin { box-shadow: inset 3px 0 var(--draft) }
+.sign-add::before, .sign-del::before { font-family: var(--mono); padding-left: 5px; font-weight: 700 } .sign-add::before { content: "+"; color: var(--add) } .sign-del::before { content: "−"; color: var(--del) }
+.pad { background: repeating-linear-gradient(135deg, var(--line) 0 1px, transparent 1px 7px) } .gap { background: var(--panel) }
+.add-draft { cursor: pointer } .add-draft::before { content: "+"; display: grid; place-items: center; width: 17px; height: 17px; margin-left: 1px; border-radius: 4px; background: var(--draft); color: var(--bg); font: 700 14px/1 system-ui }
