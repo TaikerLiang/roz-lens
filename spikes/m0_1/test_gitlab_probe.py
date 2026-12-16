@@ -80,7 +80,12 @@ def test_only_allowlisted_gets_are_sent(env):
 
 
 def test_broader_token_stops_immediately(env):
-    env.routes["/personal_access_tokens/self"]["scopes"] = ["api", "read_api"]; r = run(env); assert list(r) == ["token_scope"] and r["token_scope"]["status"] == "FAIL" and len(env.log) == 1
+    env.routes["/personal_access_tokens/self"]["scopes"] = ["api", "read_api"]; r = run(env); assert list(r) == ["token_scope", "stopped"] and r["token_scope"]["status"] == "FAIL" and len(env.log) == 1
+
+
+@pytest.mark.parametrize("reply", [404, 403, 401, 500, b"<html>", {}, dict(scopes=[]), dict(scopes=["read_user"]), dict(scopes=None), []])
+def test_unverifiable_scopes_fail_closed(env, reply):
+    env.routes["/personal_access_tokens/self"] = reply; r = run(env); assert list(r) == ["token_scope", "stopped"] and r["token_scope"]["status"] != "PASS" and len(env.log) == 1
 
 
 @pytest.mark.parametrize("code,status,reason", [(404, "UNAVAILABLE", "not_found"), (403, "FORBIDDEN", "forbidden"), (401, "ERROR", "unauthorized"), (429, "ERROR", "rate_limited"), (500, "ERROR", "http_error"), ((302, "http://127.0.0.1:1/steal"), "ERROR", "redirect_refused"), (b"<html>", "ERROR", "not_json")])
@@ -90,8 +95,8 @@ def test_failures_are_distinguished(env, code, status, reason):
 
 def test_old_gitlab_fallbacks(env):
     d = env.routes.pop(env.M + "/diffs"); [x.pop(k) for x in d for k in ("collapsed", "too_large")]; env.routes[env.M + "/changes"] = dict(changes=d, overflow=False)
-    env.routes["/version"] = dict(version="0.1-fake"); del env.routes["/metadata"], env.routes["/personal_access_tokens/self"]; env.links = True; r = run(env)
-    assert r["diffs"]["source"].startswith("changes") and r["diffs"]["collapsed"] == "not reported" and r["version"]["version"] == "0.1-fake" and r["token_scope"]["status"] == "UNAVAILABLE" and r["diff_matches_local_git"]["status"] == "PASS"
+    env.routes["/version"] = dict(version="0.1-fake"); del env.routes["/metadata"]; env.links = True; r = run(env)
+    assert r["diffs"]["source"].startswith("changes") and r["diffs"]["collapsed"] == "not reported" and r["version"]["version"] == "0.1-fake" and r["diff_matches_local_git"]["status"] == "PASS"
 
 
 def test_mismatch_and_truncation_are_reported(env):

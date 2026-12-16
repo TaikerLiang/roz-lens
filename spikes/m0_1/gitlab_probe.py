@@ -70,8 +70,9 @@ def probe(cl, project, iid, ssh=False, host="", ssh_command=SSH, _remote=None):
 
     def token():
         t, _ = cl.get("token_self"); scopes = sorted(t.get("scopes", [])); extra = [s for s in scopes if not s.startswith("read_")]
-        rep.add("token_scope", "FAIL" if extra or "read_api" not in scopes else "PASS", scopes=scopes, expires=bool(t.get("expires_at"))); return bool(extra)
-    if rep.run("token_scope", token): return rep      # policy: this milestone uses a read_api token only
+        return rep.add("token_scope", "FAIL" if extra or "read_api" not in scopes else "PASS", scopes=scopes, expires=bool(t.get("expires_at")))
+    if not rep.run("token_scope", token):      # policy: read-only tokens only; scopes that cannot be verified count as unsafe
+        rep.add("stopped", "FAIL", reason="token is not verifiably read-only; no further requests were made"); return rep
 
     def version():
         try: v, _ = cl.get("metadata")
