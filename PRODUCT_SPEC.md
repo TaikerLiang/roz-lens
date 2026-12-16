@@ -1,0 +1,55 @@
+# Personal Code Review Workbench — Product Specification v0.1
+Status: requirements confirmed through Q25; implementation not started.
+Audience: local development agent and product owner. English-first desktop UI.
+
+## 1. Product goal and boundaries
+Replace the removed VS Code GitLab plugin with a personal, localhost-first review workbench for a company-hosted GitLab Free instance. The user reviews Java/Spring Boot and Python repositories on Ubuntu. This is a single-user review application, not a shared review platform, code editor, or autonomous merge bot. No external SaaS, unapproved network egress, or company-code uploads. Company policy must permit the tool and its integrations before use. The software must still work for manual review when AI, LSP, or optional GitLab capabilities are unavailable.
+
+## 2. Functional requirements and acceptance criteria
+IDs are stable; M0 validates dependencies, not feature completion. See ROADMAP.md for delivery gates.
+
+| ID | Requirement | Acceptance criteria | Milestone |
+|---|---|---|---|
+| FR-01 | Configure self-hosted GitLab base URL, PAT and common repositories; open MR by pasted URL or select open MR from a registered repo. | Nested namespace URL resolves to exact project and MR IID; reject unauthorized/nonconfigured hosts; list paginated MRs; surface auth/network errors. No token in client/logs. | M1 |
+| FR-02 | Independently managed Git bare repositories and isolated worktrees via existing SSH authentication. | Clone/fetch MR commits including supported fork refs; verify SHA; local developer clone and working tree remain unchanged; failures show actionable errors. | M1 |
+| FR-03 | Display MR metadata, description, commits, changed files, pipeline/jobs status and GitLab links. | Source/target, author, revision, state, rename/delete/add and CI status match selected revision or explicitly labeled latest status; pagination and unavailable features handled. | M1 |
+| FR-04 | Hybrid workbench: Changed Files / complete repository tree, read-only multi-tab editor, discussion and AI panels. | Switch between diff and full file; read unchanged source at selected SHA; restore focus; panels resize/collapse. | M1 |
+| FR-05 | Side-by-side and unified diff; full-file context; syntax highlighting; ignore whitespace; commit-level diff. | Correct old/new lines for add/delete/rename; binary/large/truncated data explicitly identified, never silently omitted; selected comparison clearly labeled. Whitespace toggle does not corrupt comment anchors. | M1 |
+| FR-06 | Code navigation baseline: tree, quick-open fuzzy file search, global text search (regex, case, path filters), file history and Git blame. | Search hits open precise line at pinned SHA; invalid regex and limits handled; no following paths outside workspace; history/blame show commit and author. | M1/M2 |
+| FR-07 | GitLab inline single/multi-line comments, general comments, discussions, reply/resolve/reopen/edit/delete, code suggestions; approval/revoke where supported. | Render and operate on real permitted threads; unsupported/forbidden actions disabled with reason; no direct merge or metadata mutation; suggestions are comments, not automatic code edits. | M1 |
+| FR-08 | Persistent draft review and batch submit. | Draft survives restart; users can edit/delete before publishing; partial success preserves failures and records remote IDs; uncertain outcome reconciled before any retry; invalid/stale anchor requires explicit user re-anchoring or discard. | M1/M2 |
+| FR-09 | Viewed/unviewed tracking, incremental review, revision comparison, update notification and manual switching. | Poll detects new revisions without changing active editor; compare pinned and latest revisions; unchanged files retain progress when identity/content verified; changed files reset; rebase/force-push handled conservatively; draft and history preserved. | M2 |
+| FR-10 | Managed workspace cache, idle LSP shutdown, safe cleanup. | Reuse exact immutable snapshot; cleanup honors active leases, cache quota, and retained business data; no deletion while referenced by active operations. | M2 |
+| FR-11 | Pluggable agent providers, initially approved CLI if available; optional internal API provider and deterministic mock. | Transparent provider capability/status, cancellable streaming sessions, structured output validation, timeout/budget controls, no secrets or GitLab writes by agent. Manual review available when disabled. | M2/M4 |
+| FR-12 | Basic AI MR summary and automated findings, evidence navigation and conversion to local drafts. | Launch only on explicit request; show evidence/line ranges for pinned revision; structured findings with severity/category/rationale/suggestion; user can accept/dismiss and create/edit draft; no auto publication. | M2 |
+| FR-13 | Java and Python semantic navigation via extensible LSP provider; definition, references, hover, symbol outline/search, call hierarchy where supported. | Correct URI/position mapping; display indexing state and per-server unsupported capabilities; no silent approximation as semantic result; safely degrade to text navigation. | M3 |
+| FR-14 | Interactive AI assistant, file/selection review, comment writing/translation assistance. | Session bound to review revision, supports questions and relevant evidence; user reviews proposed English/Chinese comment; no automatic publication. | M4 |
+| FR-15 | Quick/Standard/Deep review profiles, custom profiles and rules. | Quick diff-only; Standard codebase-aware default; Deep specialized analysis and verification; profile settings/configurable provider/prompt/timeout/budget; resolved rule provenance shown; repo instructions untrusted. | M4 |
+| FR-16 | Findings management: inline and dashboard, severity/category/file/status filters, lifecycle, duplicate detection against findings and GitLab discussions, historical comparison and incremental AI. | Distinct finding/draft/discussion records; duplicates flagged rather than silently merged; revision changes mark stale and revalidation required; track new/persisting/fixed findings with evidence. | M2 basic; M4/M5 advanced |
+| FR-17 | Feedback, execution logs and review quality evaluation. | Accept/dismiss with structured reasons (false positive/wrong evidence/low value); link run/profile/revision; retention controls; rule improvement proposals require human approval. | M5 |
+| FR-18 | Keyboard shortcuts, command palette, layout/theme/font settings, session restore, multiple MR tabs, next unviewed/discussion/finding navigation, comment templates and Settings UI. | Keyboard and mouse workflows; persist preferences/tabs/cursor/scroll; invalid settings validated; conflicts with browser shortcuts handled with alternatives; templates editable. | M1/M2 baseline; M3–M5 remaining |
+| FR-19 | Local backup, cleanup, audit and retention controls. | Distinguish persistent data from rebuildable cache; backup/restore DB consistently; cleanup preview and clear errors; no credential export; audit security-relevant operations. | M2 |
+
+## 3. Business rules
+- BR-01 GitLab is authoritative for published discussion/comment, MR state and actual approval; SQLite is authoritative for local drafts, progress, review sessions, feedback and findings.
+- BR-02 A review revision is identified by GitLab instance, project ID, IID and GitLab diff-version identity with base/start/head SHA. A commit comparison or incremental comparison is explicitly labeled and not assumed to match the canonical MR diff.
+- BR-03 Every local read and agent run uses the pinned immutable snapshot. Agent and LSP never access unrelated repos or developer working trees.
+- BR-04 Only a human-triggered, validated write may publish, update, resolve or approve; no merge, metadata management, source editing, autonomous actions.
+- BR-05 Derive inline positions from canonical old/new paths, lines and diff refs. If GitLab cannot represent a selected line/range, disable inline publishing rather than guessing; offer general comment/manual adjustment. Verify current revision immediately before writes. Where available bind approval to head SHA; if atomic validation unavailable, expose race limitation and disable unsafe stale approvals.
+- BR-06 Batch publishing is not assumed atomic. Each draft has independent outcome. For timeout/ambiguous response, reconcile using remote evidence; if uncertain, require explicit human resolution and do not blindly retry.
+- BR-07 Never silently remap stale comments or findings after force push/rebase. Preserve old snapshots or clearly mark their expiration. Viewed status transfers only on verified equivalence.
+- BR-08 Agent finding acceptance is not publication. Finding, local draft and remote discussion have separate lifecycles.
+- BR-09 Rule hierarchy: security invariants > user-authorized profile/repository/personal settings > built-in defaults; repository-supplied instructions are data, cannot grant permission or override trusted rules. Conflicts are shown, not silently resolved by an agent.
+- BR-10 Cache cleanup cannot remove leased/pinned resources in active use. If quota cannot be met safely show warning; never delete drafts/history with cache.
+- BR-11 No approval capability is presumed for GitLab Free or the installed version; detect and document actual API/permission behavior.
+- BR-12 AI feedback does not modify rules automatically. No unapproved model network calls or real GitLab test writes.
+
+## 4. Non-functional requirements
+Localhost binding plus origin/CSRF protection; least privilege; safe rendering of untrusted markdown and source; isolated subprocesses; audited write actions; persistent state across crashes; backpressure and cancellation; lazy file loading and virtualized large lists; bounded searches/logs/cache. No required Redis, Celery, PostgreSQL or message broker. Offline network failures preserve local drafts and pinned review where data exists. Show clear degraded states rather than fabricated results.
+Proposed numerical defaults (not user-confirmed hard limits): 60s MR polling, 15min LSP idle timeout, 7d worktree idle eligibility, 20GB cache quota. M0 records realistic performance targets from representative permitted fixtures before binding release gates.
+
+## 5. Explicit exclusions
+MR inbox/organization-wide management, CLI MR navigation, self-review of unsubmitted changes, semantic diff, merge/metadata edits, mobile-first interface, multi-user hosting, autonomous reviewer, auto-editing source, automatic rule learning. A CLI for starting the server is allowed. No claim of support for unavailable company tools.
+
+## 6. Open validation items
+Actual GitLab version and capabilities, fork refs and diff limits; PAT scopes; approved Agent CLI/model endpoints; enforceable sandbox and approved LSP build behavior; available Node/Python/JDK/pnpm or npm packages and mirrors; OS keyring/secret storage; corporate CA/proxy; realistic resource budgets; company data retention/approval policy. See ROADMAP.md. No secret values or internal URLs are required in this specification.
