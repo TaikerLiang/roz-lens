@@ -29,6 +29,23 @@ All Q answers below were explicitly selected by product owner. Detailed implemen
 | 24 | A–I | Keyboard/palette, layout/theme, restore/multi-MR, review navigation, templates, settings UI |
 | 25 | C | Spec-driven milestone gates; local agent M0 first |
 
+## Accepted after M0 and M0.1 (owner, 2026-12-16)
+| ID | Decision |
+|---|---|
+| AD-1 | Git diff is the canonical source for alignment and comment positions; Monaco only presents |
+| AD-2 | Public Monaco API only: two aligned editors for side-by-side, one combined editor for unified. Replaces M0's internal hook |
+| AD-3 | Positions fail closed: an unverified file accepts no inline comments, and shows why |
+| AD-4 | GitLab access is a fixed list of named operations, with separate read and write clients and tokens; no generic proxy |
+| AD-5 | AI and LSP are off until the isolation suite passes on the company Ubuntu machine |
+| AD-6 | M1 is split into M1a (read-only, local drafts) and M1b (remote writes). M1b needs separate authorization and a disposable GitLab project |
+| AD-7 | AI and LSP blockers must not delay M1a |
+| AD-8 | M1a implementation starts only after approved npm and PyPI sources are confirmed. It may use fixtures; final acceptance needs the real company GitLab and Ubuntu |
+| AD-9 | Viewed/unviewed tracking moves from M2 to M1a. Transfer across revisions stays in M2 |
+| AD-10 | Word-level highlighting and collapsing unchanged code are backlog |
+| AD-11 | No plaintext token storage, including as a fallback |
+
+Still pending: company registry confirmation, Ubuntu suite results, real GitLab results.
+
 ## Provisional choices and clarification
 - Working name: Personal Code Review Workbench / review-workbench; changeable.
 - Python 3.12 + uv and React/TS/Vite/Monaco are selected direction; candidate SQLAlchemy/Alembic, TanStack Query, ripgrep, pytest/Vitest/Playwright, JDT LS/Pyright, SSE/WS and exact versions need environment validation.
