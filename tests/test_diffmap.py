@@ -105,3 +105,22 @@ def test_ignoring_whitespace_keeps_line_numbers(tmp_path):
     (tmp_path / "2").mkdir()
     *_, only = load(tmp_path / "2", "w.py", "w.py", old, old.replace("  ", "\t"), ignore_whitespace=True)
     assert {r.kind for r in only.rows} == {"ctx"} and len(only.rows) == 4
+
+
+def test_file_replaced_by_a_folder(tmp_path):
+    repo, (a, b), _ = make_repo(tmp_path, [{"conf": "a\nb\n"}, {"conf": None}])
+    (tmp_path / "2").mkdir()
+    repo, (a, _, b), _ = make_repo(tmp_path / "2", [{"conf": "a\nb\n"}, {"conf": None}, {"conf/x": "new\n", "conf/y": "other\n"}])
+    gone = next(f for f in git.files(repo, a, b) if f["path"] == "conf")
+    assert [(r.kind, r.text) for r in FileDiff(repo, a, b, gone).rows] == [("del", "a"), ("del", "b")]
+
+
+def test_doubled_carriage_return_is_not_an_ordinary_line_end(tmp_path):
+    *_, d = load(tmp_path, "f", "f", b"a\r\r\nb\r\r\n", b"a\r\r\nc\r\r\n")
+    assert "carriage" in d.reason and d.old_text == "a␍\r\nb␍\r\n" and len(d.rows) == 3
+
+
+def test_rename_with_many_changes(tmp_path):
+    old = "".join(f"line number {i}\n" for i in range(100))
+    *_, d = load(tmp_path, "old.txt", "new.txt", old, "".join(l if i % 5 < 2 else f"rewritten {i * 7}\n" for i, l in enumerate(old.splitlines(True))))
+    assert (d.old_path, d.new_path) == ("old.txt", "new.txt") and {r.kind for r in d.rows} == {"ctx", "add", "del"}

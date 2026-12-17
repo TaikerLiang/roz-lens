@@ -332,9 +332,9 @@ class Demo:
             versions = [2, 1] if iid == 42 and self.v2 else [1]
             fixed |= {mr: lambda iid=iid: self.mr(iid), mr + "/diffs": lambda iid=iid: self.diffs(iid), mr + "/discussions": lambda iid=iid: self.discussions(iid),
                       mr + "/versions": lambda iid=iid, versions=versions: [dict(id=100 + v, **{k.replace("_sha", "_commit_sha"): x for k, x in self.refs(iid, v).items()}) for v in versions],
-                      mr + "/pipelines": lambda iid=iid, head=head: [dict(id=900 + iid, sha=head(), status="failed" if iid == 43 else "success", web_url=f"{self.public_url}/{PROJECT}/-/pipelines/{900 + iid}")]}
+                      mr + "/pipelines": lambda iid=iid, head=head: [dict(id=900 + iid, project_id=12 if iid == 43 else 7, ref=f"refs/merge-requests/{iid}/head", sha=head(), status="failed" if iid == 43 else "success", web_url=f"{self.public_url}/{PROJECT}/-/pipelines/{900 + iid}")]}
         jobs = lambda bad: lambda: [dict(id=i, name=n, stage=s, status="failed" if bad and n == "unit-tests" else "success", allow_failure=False, web_url=f"{self.public_url}/{PROJECT}/-/jobs/{i}") for i, (n, s) in enumerate((("compile", "build"), ("unit-tests", "test"), ("integration-tests", "test"), ("dependency-scan", "security")), 1)]  # noqa: E731
-        fixed |= {f"{root}/pipelines/942/jobs": jobs(False), f"{root}/pipelines/943/jobs": jobs(True)}
+        fixed |= {"/projects/7/pipelines/942/jobs": jobs(False), "/projects/12/pipelines/943/jobs": jobs(True)}
         return fixed.get(path, lambda: 404)()
 
     def _handler(self):

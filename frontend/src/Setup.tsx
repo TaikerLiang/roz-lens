@@ -3,7 +3,7 @@ import { api, type Status } from './api'
 import { Failure } from './ui'
 
 export function Setup({ status, done }: { status: Status; done: () => void }) {
-  const [url, setUrl] = useState(status.url ?? ''), [ssh, setSsh] = useState(status.ssh_host ?? ''), [token, setToken] = useState(''), [remember, setRemember] = useState(status.can_remember)
+  const [url, setUrl] = useState(status.url ?? ''), [ssh, setSsh] = useState(status.url && status.ssh_host !== new URL(status.url).hostname ? status.ssh_host ?? '' : ''), [token, setToken] = useState(''), [remember, setRemember] = useState(status.can_remember)
   const [error, setError] = useState<unknown>(null), [busy, setBusy] = useState(false)
   const submit = async (e: FormEvent) => {
     e.preventDefault(); setBusy(true); setError(null)

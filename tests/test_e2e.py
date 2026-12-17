@@ -178,3 +178,125 @@ def test_gitlab_problems_leave_the_diff_usable(app, visit, status, words):
     open_mr(page)
     page.get_by_role("alert").get_by_text(words).wait_for()
     open_file(page, "PaymentService.java")
+
+
+def write_on(page, side, line, text):
+    number(page, side, line).click()
+    page.get_by_label("Draft comment").fill(text)
+
+
+def drafts(app):
+    return [(d["end_line"], d["body"]) for d in app.service.drafts(1)]
+
+
+def test_restart_while_writing_loses_nothing(app, visit):
+    page = visit(app)
+    page.problems = type("Expected", (list,), {"append": lambda self, x: "401" in x or list.append(self, x)})()
+    open_mr(page)
+    open_file(page, "reconcile.py")
+    number(page, "new", 9).click()
+    page.get_by_label("Draft comment").wait_for()
+    app.app.state.access.sessions.clear()  # what a restart does to the browser's session
+    page.keyboard.type("Written while the server restarted")
+    page.get_by_role("heading", name="Sign in again").wait_for()
+    page.fill("#code", app.codes[-1])
+    page.get_by_role("button", name="Continue").click()
+    page.get_by_text("Saved on this computer").wait_for()
+    assert page.get_by_label("Draft comment").input_value() == "Written while the server restarted"
+    assert drafts(app) == [(9, "Written while the server restarted")]
+
+
+def test_typing_without_a_pause_is_saved(app, visit):
+    page = visit(app)
+    open_mr(page)
+    open_file(page, "reconcile.py")
+    number(page, "new", 9).click()
+    page.get_by_label("Draft comment").press_sequentially("no pause at all " * 2, delay=60)
+    assert len(drafts(app)) == 1
+
+
+def test_open_editor_survives_redraws(app, visit):
+    page = visit(app)
+    open_mr(page)
+    page.get_by_role("tab", name="My drafts (0)").click()
+    page.get_by_role("button", name="Write a general draft").click()
+    page.get_by_label("Draft comment").fill("general text")
+    page.get_by_role("tab", name="My drafts (1)").wait_for()
+    page.get_by_role("tab", name="Discussions").click()
+    page.get_by_role("tab", name="My drafts (1)").click()
+    assert page.get_by_label("Draft comment").input_value() == "general text"
+    page.get_by_role("button", name="Done").click()
+    open_file(page, "reconcile.py")
+    write_on(page, "new", 9, "inline text")
+    page.get_by_role("tab", name="My drafts (2)").wait_for()
+    page.get_by_label("Ignore whitespace").check()
+    page.wait_for_timeout(800)
+    assert page.get_by_label("Draft comment").input_value() == "inline text"
+
+
+def test_changing_lines_while_writing(app, visit):
+    page = visit(app)
+    open_mr(page)
+    open_file(page, "reconcile.py")
+    write_on(page, "new", 9, "extended")
+    number(page, "new", 11).click(modifiers=["Shift"])  # before anything was saved
+    page.get_by_text("New draft on lines 9–11").wait_for()
+    page.get_by_text("Saved on this computer").wait_for()
+    assert page.get_by_label("Draft comment").input_value() == "extended" and drafts(app) == [(11, "extended")]
+    number(page, "new", 12).click(modifiers=["Shift"])  # and after
+    page.get_by_text("New draft on lines 9–12").wait_for()
+    page.wait_for_timeout(900)
+    assert drafts(app) == [(12, "extended")]
+    write_on(page, "new", 7, "second")  # a plain click starts another draft and keeps the first
+    page.locator(".inset").get_by_role("article", name="Draft on lines 9–12").wait_for()
+    page.wait_for_timeout(900)
+    assert drafts(app) == [(12, "extended"), (7, "second")]
+
+
+def first_line(page):
+    return page.evaluate("Math.min(...[...document.querySelectorAll('.pane[data-side=new] .line-numbers')].filter(e => e.getBoundingClientRect().top >= e.closest('.pane').getBoundingClientRect().top - 1).map(e => +e.innerText))")
+
+
+def test_reading_position_stays_put(app, visit):
+    with app.client() as c:
+        c.post("/api/open", json={"project": PROJECT, "iid": 42})
+        path = "src/main/java/com/acme/checkout/payment/SettlementSteps.java"
+        for n in (5, 9, 14, 20):
+            assert c.post("/api/revisions/1/drafts", json=dict(body="x\n\n" * 5, path=path, start=dict(side="new", line=n), end=dict(side="new", line=n))).status_code == 201
+    page = visit(app)
+    open_mr(page)
+    page.get_by_role("tab", name="My drafts (4)").click()
+    page.get_by_role("button", name="SettlementSteps.java:20").click()  # a jump, which must not repeat
+    page.locator(".inset .draft").first.wait_for()
+    page.wait_for_timeout(800)
+    card = page.locator(".inset").filter(visible=True).last.bounding_box()
+    page.mouse.move(card["x"] + 40, card["y"] + 20)  # the wheel also works over a card
+    start = first_line(page)
+    page.mouse.wheel(0, 700)
+    page.wait_for_timeout(500)
+    assert first_line(page) > start
+    for _ in range(3):
+        page.mouse.wheel(0, 1500)
+        page.wait_for_timeout(200)
+    page.wait_for_timeout(900)
+    before = first_line(page)
+    assert before > 24
+    for _ in range(3):
+        page.get_by_role("tab", name="Overview").click()
+        page.get_by_role("tab", name="SettlementSteps.java").click()
+        page.wait_for_timeout(700)
+    assert abs(first_line(page) - before) <= 1
+
+
+def test_full_file_can_be_chosen_after_a_jump_to_a_removed_line(app, visit):
+    page = visit(app)
+    open_mr(page)
+    open_file(page, "reconcile.py")
+    write_on(page, "old", 9, "on a removed line")
+    page.get_by_role("button", name="Done").click()
+    page.get_by_role("tab", name="My drafts (1)").click()
+    page.get_by_role("button", name="reconcile.py:9").click()
+    page.get_by_role("radio", name="Full file").click()
+    page.wait_for_timeout(800)
+    assert page.locator(".pane[data-side=file]").count() == 1
+    page.get_by_text("1 comment is on removed lines").wait_for()

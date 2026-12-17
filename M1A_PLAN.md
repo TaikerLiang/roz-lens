@@ -1,5 +1,5 @@
 # M1a — Read-only Review Workbench
-Status: **plan approved, not started.** Starts when approved npm and PyPI sources are confirmed (AD-8). Commits stay local; work stops at M1a for owner acceptance.
+Status: **built and fixture-verified, not accepted** (see `M1A_REPORT.md`). Stage 2 below is pending. Work stops here for owner acceptance.
 
 **Outcome:** open a merge request, read all of it, search the repository, see existing discussions, track viewed files and keep private draft comments, without changing anything in GitLab.
 

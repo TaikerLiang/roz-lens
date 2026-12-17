@@ -140,20 +140,26 @@ export function createDiffView(host: HTMLElement, opt: DiffOptions): DiffView {
   own.push(primary.ed.onDidScrollChange(e => { if (e.scrollTopChanged) opt.onScroll?.() }))
 
   // Insets (threads, drafts) need a gap of equal height on every side so that rows stay aligned.
+  /** Keeps the same line under the reader's eyes while gaps above it change. */
+  const steady = (change: () => void) => {
+    const ed = primary.ed, line = ed.getVisibleRanges()[0]?.startLineNumber ?? 1, offset = ed.getScrollTop() - ed.getTopForLineNumber(line)
+    change(); ed.setScrollTop(ed.getTopForLineNumber(line) + offset)
+  }
   let slots: { zoneIds: string[][]; widgets: [Editor, monaco.editor.IOverlayWidget][]; observer?: ResizeObserver } = { zoneIds: panes.map(() => []), widgets: [] }
   function clear() {
     slots.observer?.disconnect(); slots.widgets.forEach(([ed, w]) => ed.removeOverlayWidget(w))
     panes.forEach((p, i) => p.ed.changeViewZones(a => slots.zoneIds[i].forEach(id => a.removeZone(id))))
     slots = { zoneIds: panes.map(() => []), widgets: [] }
   }
-  function setInsets(insets: Inset[]) {
-    const scroll = primary.ed.getScrollTop(); clear()
+  const setInsets = (insets: Inset[]) => steady(() => place(insets))
+  function place(insets: Inset[]) {
+    clear()
     const after = new Map<number, Inset[]>()
     for (const i of insets) { const r = find(i), v = r && visualIndex.get(r); if (v !== undefined) after.set(v, [...(after.get(v) ?? []), i]) }
     const zones = new Map<HTMLElement, { ed: Editor; id: string; zone: monaco.editor.IViewZone }[]>(), cards = new Map<HTMLElement, { ed: Editor }>()
-    const observer = new ResizeObserver(entries => {
+    const observer = new ResizeObserver(entries => steady(() => {
       for (const p of panes) p.ed.changeViewZones(a => entries.forEach(e => zones.get(e.target as HTMLElement)?.filter(z => z.ed === p.ed).forEach(z => { z.zone.heightInPx = Math.ceil((e.target as HTMLElement).offsetHeight); a.layoutZone(z.id) })))
-    })
+    }))
     slots.observer = observer
     panes.forEach((p, side) => p.ed.changeViewZones(acc => {
       let line = 0, pad = 0, ordinal = 0
@@ -176,9 +182,15 @@ export function createDiffView(host: HTMLElement, opt: DiffOptions): DiffView {
     for (const inset of insets) {
       const c = cards.get(inset.node); if (!c) continue
       const w = { getId: () => 'inset-' + inset.id, getDomNode: () => inset.node, getPosition: () => null }
-      c.ed.addOverlayWidget(w); slots.widgets.push([c.ed, w]); fit(c.ed, inset.node); observer.observe(inset.node)
+      c.ed.addOverlayWidget(w); slots.widgets.push([c.ed, w]);
+      // Cards lie above the editor, which would otherwise not see the wheel.
+      inset.node.onwheel = e => {
+        const box = (e.target as HTMLElement).closest('textarea, pre'), unit = e.deltaMode ? 20 : 1
+        if (e.ctrlKey || (box && box.scrollHeight > box.clientHeight)) return
+        e.preventDefault(); c.ed.setScrollPosition({ scrollTop: c.ed.getScrollTop() + e.deltaY * unit, scrollLeft: c.ed.getScrollLeft() + (box ? 0 : e.deltaX * unit) })
+      }
+      fit(c.ed, inset.node); observer.observe(inset.node)
     }
-    primary.ed.setScrollTop(scroll)
   }
   const fit = (ed: Editor, node: HTMLElement) => { const l = ed.getLayoutInfo(); node.style.left = l.contentLeft + 'px'; node.style.width = Math.max(120, l.contentWidth - l.verticalScrollbarWidth - 8) + 'px' }
   panes.forEach(p => own.push(p.ed.onDidLayoutChange(() => slots.widgets.forEach(([ed, w]) => fit(ed, w.getDomNode())))))

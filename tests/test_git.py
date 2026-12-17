@@ -102,3 +102,30 @@ def test_search(tmp_path):
 def test_errors_do_not_reveal_addresses():
     e = git._explain(b"git@secret.corp.example: Permission denied (publickey).")
     assert e.code == "ssh_denied" and "corp" not in e.message
+
+
+def test_merged_mr_whose_ref_was_removed(upstream):
+    repo, (base, head), run, store = upstream
+    run("update-ref", "-d", "refs/merge-requests/5/head")
+    run("config", "uploadpack.allowAnySHA1InWant", "true")
+    assert git.blob(fetch(upstream, base, head), head, "a.txt") == b"two\n"
+    with pytest.raises(git.GitError) as e:
+        store.fetch_mr("i", "g/p", f"file://{repo}", 5, base, "1" * 40)
+    assert e.value.code == "ref_missing"
+
+
+def test_search_in_other_languages_and_odd_names(tmp_path):
+    repo, (sha,), _ = make_repo(tmp_path, [{"a.md": "L'ÉTÉ\n退款會\n", "two\nlines.md": "needle\nneedle\n"}])
+    find = lambda *a, **k: [(h["path"], h["line"]) for h in git.search(repo, sha, *a, **k)[0]]  # noqa: E731
+    assert find("été") == [("a.md", 1)] and find("退.會", regex=True) == [("a.md", 2)]
+    assert find("needle") == [("two\nlines.md", 1), ("two\nlines.md", 2)]
+
+
+def test_names_that_are_not_utf8_stay_separate(tmp_path):
+    repo, (base,), run = make_repo(tmp_path, [{"a": "x"}])
+    import subprocess
+    blob = run("rev-parse", "HEAD:a")
+    entries = b"".join(b"100644 blob " + blob.encode() + b"\t" + n + b"\0" for n in (b"caf\xe8", b"caf\xe9"))
+    tree = subprocess.run(["git", "-C", str(repo), "mktree", "-z"], input=entries, capture_output=True, check=True).stdout.decode().strip()
+    head = run("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit-tree", tree, "-p", base, "-m", "x")
+    assert {f["path"] for f in git.files(repo, base, head)} >= {"caf\\xe8", "caf\\xe9"}

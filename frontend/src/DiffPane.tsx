@@ -3,16 +3,16 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { get, query, type Diff, type Layout, type Preferences, type Revision, type Row, type Tab } from './api'
 import { createDiffView, languageOf, setTheme, type Anchor, type DiffOptions, type DiffView } from './diffAdapter'
-import { Composer, DraftCard, ThreadCard, useDrafts, useThreads, type At, type Target } from './Review'
+import { Composer, DraftCard, retarget, ThreadCard, useDrafts, useThreads, write, type At, type Target, type Writing } from './Review'
 import { Busy, Failure, short } from './ui'
 
 const darkMode = matchMedia('(prefers-color-scheme: dark)')
 const LAYOUTS: [Layout, string][] = [['split', 'Side by side'], ['unified', 'Unified'], ['file', 'Full file']]
 export interface Jump { path: string; at: At; n: number }
-interface Common { rev: Revision; tab: Tab; prefs: Preferences; jump: Jump | null; onTop: (tab: Tab, row: number) => void }
+interface Common { rev: Revision; tab: Tab; prefs: Preferences; jump: Jump | null; jumped: { current: number }; onTop: (tab: Tab, row: number) => void }
 
 /** Keeps one editor alive for the given content, restores its position and follows jumps. */
-function useView({ tab, prefs, jump, onTop }: Common, options: DiffOptions | null, onMissing?: () => void) {
+function useView({ tab, prefs, jump, jumped, onTop }: Common, options: DiffOptions | null, onMissing?: () => boolean) {
   const host = useRef<HTMLDivElement>(null), view = useRef<DiffView | null>(null), top = useRef(tab.top), [made, setMade] = useState(0), [broken, setBroken] = useState<string | null>(null), latest = useRef(options)
   latest.current = options
   useEffect(() => { const f = () => setTheme(prefs.theme === 'dark' || (prefs.theme === 'system' && darkMode.matches)); f(); darkMode.addEventListener('change', f); return () => darkMode.removeEventListener('change', f) }, [prefs.theme])
@@ -25,8 +25,9 @@ function useView({ tab, prefs, jump, onTop }: Common, options: DiffOptions | nul
     return () => { clearTimeout(timer); note(); v.dispose(); view.current = null }
   }, [options?.oldText, options?.newText, options?.rows, options?.layout, options?.fontSize])
   useEffect(() => {
-    if (!jump || !view.current) return
-    if (view.current.reveal(jump.at)) view.current.highlight({ start: jump.at, end: jump.at }); else onMissing?.()
+    if (!jump || !view.current || jumped.current >= jump.n) return       // each jump happens once, then the reader is free to move
+    if (view.current.reveal(jump.at)) view.current.highlight({ start: jump.at, end: jump.at }); else if (onMissing?.()) return
+    jumped.current = jump.n
   }, [jump, made])
   return { host, view, made, broken }
 }
@@ -35,30 +36,31 @@ export function DiffPane(p: Common & { save: (p: Partial<Preferences>) => void; 
   const { rev, tab, prefs, save } = p, [loose, setLoose] = useState(false)
   const diff = useQuery({ queryKey: ['diff', rev.id, tab.path, tab.commit, loose], queryFn: () => get<Diff>(`/revisions/${rev.id}/diff` + query({ path: tab.path, commit: tab.commit, ignore_whitespace: loose })) })
   const threads = useThreads(rev), drafts = useDrafts(rev), d = diff.data, f = d?.file
-  const [composer, setComposer] = useState<(Target & { id?: number; n: number }) | null>(null), [refused, setRefused] = useState<string | null>(null), nodes = useRef(new Map<string, HTMLElement>()), focus = useRef<string | null>(null), count = useRef(0)
+  const [composer, setComposer] = useState<(Target & { writing: Writing; n: number }) | null>(null), marked = useRef(false), [refused, setRefused] = useState<string | null>(null), nodes = useRef(new Map<string, HTMLElement>()), focus = useRef<string | null>(null), count = useRef(0)
 
   const can = (a: Anchor) => !!d && d.anchors[a.side].some(([from, to]) => a.line >= from && a.line <= to)
   const order = (a: At) => d!.rows.findIndex(r => r[a.side === 'old' ? 1 : 2] === a.line)
-  const compose = (start: At, end: At) => {
+  const compose = async (start: At, end: At, extending?: typeof composer) => {
     if (!d) return
     const from = order(start), to = order(end), picked = d.rows.slice(from, to + 1).map((r): Anchor => r[2] !== null ? { side: 'new', line: r[2] } : { side: 'old', line: r[1]! })
     if (d.no_inline || !picked.every(can)) { setRefused(d.no_inline ?? 'GitLab only accepts comments on changed lines and the few lines around them.'); return }
-    setRefused(null); const n = ++count.current; focus.current = 'composer' + n; setComposer({ path: tab.path, start, end, n })
+    setRefused(null); const target = { path: tab.path, start, end }, n = extending?.n ?? ++count.current
+    if (extending && !await retarget(extending.writing, target)) return
+    focus.current = 'composer' + n; setComposer({ ...target, n, writing: extending?.writing ?? write({ target }) })
   }
   const onAnchor = (a: Anchor, extend: boolean) => {
     if (!extend || !composer) return compose(a, a)
     const all = [composer.start, composer.end, a].sort((x, y) => order(x) - order(y))
-    if (composer.id) return compose(a, a)                // a saved draft never changes lines
-    compose(all[0], all[2])
+    compose(all[0], all[2], composer)
   }
   const options: DiffOptions | null = d && !d.unavailable ? { oldText: d.old_text, newText: d.new_text, rows: d.rows, language: languageOf(tab.path), layout: prefs.layout, fontSize: prefs.font_size, label: tab.path, looseContext: loose, canAnchor: can, onAnchor } : null
-  const { host, view, made, broken } = useView(p, options, () => prefs.layout === 'file' && save({ layout: 'split' }))
+  const { host, view, made, broken } = useView(p, options, () => { if (prefs.layout !== 'file') return false; save({ layout: 'split' }); return true })
 
   const insets: (Anchor & { id: string; el: ReactNode })[] = []
   if (!tab.commit && options) {
     for (const t of threads.data?.threads ?? []) if (t.kind === 'inline' && t.path === tab.path) insets.push({ id: 't' + t.id, side: t.side!, line: t.line!, el: <ThreadCard thread={t} rev={rev} /> })
-    for (const x of drafts.data ?? []) if (x.revision_id === rev.id && x.path === tab.path && x.id !== composer?.id) insets.push({ id: 'd' + x.id, side: x.end_side, line: x.end_line, el: <DraftCard draft={x} rev={rev} /> })
-    if (composer) insets.push({ id: 'composer' + composer.n, ...composer.end, el: <Composer rev={rev} target={{ path: composer.path, start: composer.start, end: composer.end }} onCreated={id => setComposer(c => c && { ...c, id })} onClose={() => { setComposer(null); view.current?.focus() }} /> })
+    for (const x of drafts.data ?? []) if (x.revision_id === rev.id && x.path === tab.path && x.id !== composer?.writing.id) insets.push({ id: 'd' + x.id, side: x.end_side, line: x.end_line, el: <DraftCard draft={x} rev={rev} /> })
+    if (composer) insets.push({ id: 'composer' + composer.n, ...composer.end, el: <Composer rev={rev} target={{ path: composer.path, start: composer.start, end: composer.end }} writing={composer.writing} onCreated={() => setComposer(c => c && { ...c })} onClose={() => { setComposer(null); view.current?.focus() }} /> })
   }
   const node = (id: string) => { let n = nodes.current.get(id); if (!n) { n = document.createElement('div'); n.className = 'inset'; nodes.current.set(id, n) } return n }
   useEffect(() => {
@@ -67,8 +69,8 @@ export function DiffPane(p: Common & { save: (p: Partial<Preferences>) => void; 
     v.setInsets(insets.map(i => ({ id: i.id, side: i.side, line: i.line, node: node(i.id) })))
     if (inside) active!.focus()
     if (focus.current) { node(focus.current).querySelector('textarea')?.focus({ preventScroll: true }); focus.current = null }
-  }, [made, insets.map(i => i.id).join()])
-  useEffect(() => { view.current?.highlight(composer) }, [made, composer])
+  }, [made, insets.map(i => i.id + i.side + i.line).join(), composer?.start])
+  useEffect(() => { if (composer || marked.current) view.current?.highlight(composer); marked.current = !!composer }, [made, composer])
   useEffect(() => {
     const draft = () => { const s = view.current?.selection(); if (s) compose(s.start, s.end) }
     addEventListener('rw-draft', draft); return () => removeEventListener('rw-draft', draft)

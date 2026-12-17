@@ -17,6 +17,14 @@ MIGRATIONS = [
           start_side TEXT, start_line INTEGER, end_side TEXT, end_line INTEGER, position TEXT, excerpt TEXT,
           body TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
           CHECK((path IS NULL) = (position IS NULL)))"""],
+    # AUTOINCREMENT: the number of a deleted draft is never given to another one, so a forgotten window cannot overwrite it.
+    ["ALTER TABLE session ADD COLUMN opened_at TEXT NOT NULL DEFAULT ''",
+     "ALTER TABLE draft RENAME TO draft_1",
+     """CREATE TABLE draft(id INTEGER PRIMARY KEY AUTOINCREMENT, revision_id INTEGER NOT NULL REFERENCES revision(id), path TEXT,
+          start_side TEXT, start_line INTEGER, end_side TEXT, end_line INTEGER, position TEXT, excerpt TEXT,
+          body TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+          CHECK((path IS NULL) = (position IS NULL)))""",
+     "INSERT INTO draft SELECT * FROM draft_1", "DROP TABLE draft_1"],
 ]
 
 

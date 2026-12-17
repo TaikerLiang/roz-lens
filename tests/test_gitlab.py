@@ -111,3 +111,10 @@ def test_addresses():
 def test_no_system_proxy_surprise(client):
     """The client never installs a global opener, so nothing else in the process inherits its handlers."""
     assert urllib.request._opener is None
+
+
+def test_local_addresses_bypass_the_proxy(demo, monkeypatch):
+    for k in ("no_proxy", "NO_PROXY"):
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setenv("http_proxy", "http://127.0.0.1:9")
+    assert ReadClient(demo.url, TOKEN).get("token_self")[0]["scopes"] == ["read_api"]

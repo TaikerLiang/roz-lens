@@ -98,6 +98,16 @@ def test_token_store():
         assert store.set("i", "tok", remember=True) is False and store.get("i") == "tok"  # memory only, and it says so
 
 
+def test_stored_token_is_replaced_or_reported(app, api):
+    ring = Keyring()
+    app.service.tokens = credentials.TokenStore(ring)
+    ring.kept["review-workbench", "demo"] = "older-token"
+    assert api.put("/api/token", json={"token": TOKEN, "remember": False}).json() == {"saved": False} and not ring.kept
+    ring.kept["review-workbench", "demo"] = "older-token"
+    ring.delete_password = lambda s, u: 1 / 0
+    assert api.delete("/api/token").json()["error"] == "token_kept"
+
+
 def test_only_named_secure_stores(monkeypatch):
     monkeypatch.setattr(credentials.importlib, "import_module", lambda name: (_ for _ in ()).throw(ImportError))
     assert credentials.secure_backend() is None

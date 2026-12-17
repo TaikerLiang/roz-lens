@@ -78,7 +78,13 @@ class Service:
             raise AppError(400, "bad_token", "That does not look like a GitLab token.")
         ReadClient(self.url, token, self.ca_file).verify_read_only()
         self._verified.add(token)
+        if not remember:
+            self.forget_token()  # otherwise an older stored token would come back after a restart
         return dict(saved=self.tokens.set(self.instance, token, remember))
+
+    def forget_token(self):
+        if not self.tokens.clear(self.instance):
+            raise AppError(500, "token_kept", "The stored token could not be removed. Delete the “review-workbench” entry in your computer's credential store.")
 
     def client(self):
         token = self.instance and self.tokens.get(self.instance)
@@ -126,8 +132,10 @@ class Service:
 
     def open_mr(self, project, iid):
         """Records the latest revision, then returns the one the user was already reviewing, if any."""
-        c, key = self.client(), dict(project=project, iid=iid)
+        c = self.client()
         info = c.get("project", project=project)[0]
+        project = info["path_with_namespace"]  # GitLab ignores case in links, our records do not
+        key = dict(project=project, iid=iid)
         mr = c.get("mr", **key)[0]
         refs = mr.get("diff_refs") or {}
         if not all(git.SHA.fullmatch(refs.get(k) or "") for k in ("base_sha", "start_sha", "head_sha")):
@@ -160,7 +168,8 @@ class Service:
             d.execute("""INSERT INTO revision(instance, project, iid, base_sha, start_sha, head_sha, version, observed_at, snapshot) VALUES(?,?,?,?,?,?,?,?,?)
                          ON CONFLICT DO UPDATE SET snapshot=excluded.snapshot, version=excluded.version""", (*ids, number, now(), json.dumps(snapshot)))
             newest = d.execute("SELECT id FROM revision WHERE instance=? AND project=? AND iid=? AND base_sha=? AND start_sha=? AND head_sha=?", ids).fetchone()[0]
-            d.execute("INSERT OR IGNORE INTO session VALUES(?,?,?,?)", (self.instance, project, iid, newest))
+            d.execute("""INSERT INTO session(instance, project, iid, revision_id, opened_at) VALUES(?,?,?,?,?)
+                         ON CONFLICT DO UPDATE SET opened_at=excluded.opened_at""", (self.instance, project, iid, newest, datetime.now(UTC).isoformat()))
             current = d.execute("SELECT revision_id FROM session WHERE instance=? AND project=? AND iid=?", ids[:3]).fetchone()[0]
             d.execute("INSERT INTO setting VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (f"latest:{self.instance}/{project}!{iid}", json.dumps(newest)))
         return dict(revision=current, latest=newest)
@@ -171,7 +180,7 @@ class Service:
             c.execute("UPDATE session SET revision_id=? WHERE instance=? AND project=? AND iid=?", (rev_id, r["instance"], r["project"], r["iid"]))
 
     def recent(self):
-        rows = self.db.all("SELECT s.project, s.iid, r.id AS revision, r.snapshot FROM session s JOIN revision r ON r.id=s.revision_id WHERE s.instance=? ORDER BY r.observed_at DESC LIMIT 10", self.instance)
+        rows = self.db.all("SELECT s.project, s.iid, r.id AS revision, r.snapshot FROM session s JOIN revision r ON r.id=s.revision_id WHERE s.instance=? ORDER BY s.opened_at DESC LIMIT 10", self.instance)
         return [{**{k: r[k] for k in ("project", "iid", "revision")}, "title": json.loads(r["snapshot"])["title"]} for r in rows]
 
     # --- one pinned revision ----------------------------------------------------------------------------------------
@@ -214,17 +223,19 @@ class Service:
 
     def _diff(self, r, path, commit=None, ignore_whitespace=False):
         key = (r["id"], path, commit, ignore_whitespace)
-        if key not in self._diffs:
+        cached = self._diffs.get(key)
+        if cached is None:
             a, b, f = self._file(r, path, commit)
             d = FileDiff(r["repo"], a, b, f, ignore_whitespace)
             if commit is None and not ignore_whitespace:
                 entry = next((e for e in json.loads(r["snapshot"])["diffs"] if (e["old_path"], e["new_path"]) == (f["old_path"], f["new_path"])), None)
                 d.verify(entry)
             with self._lock:
-                while len(self._diffs) >= 32:
+                while len(self._diffs) >= 128:
                     self._diffs.pop(next(iter(self._diffs)))
                 self._diffs[key] = d
-        return self._diffs[key]
+            return d
+        return cached
 
     def diff(self, rev_id, path, commit=None, ignore_whitespace=False):
         r = self._revision(rev_id)
@@ -265,8 +276,12 @@ class Service:
         if not items:
             return dict(pipeline=None)
         p = next((p for p in items if p.get("sha") == r["head_sha"]), items[0])
-        jobs, complete = c.pages("pipeline_jobs", project=r["project"], pipeline=p["id"], limit=5)
-        return dict(pipeline={k: p.get(k) for k in ("id", "status", "sha", "web_url")}, for_this_revision=p.get("sha") == r["head_sha"], jobs_complete=complete,
+        try:  # a fork's pipeline belongs to the fork, which the user may not be allowed to see
+            (jobs, complete), problem = c.pages("pipeline_jobs", project=p.get("project_id") or r["project"], pipeline=p["id"], limit=5), None
+        except GitLabError as e:
+            jobs, complete, problem = [], True, e.message
+        return dict(pipeline={k: p.get(k) for k in ("id", "status", "sha", "web_url")}, for_this_revision=p.get("sha") == r["head_sha"], jobs_complete=complete, jobs_problem=problem,
+                    merge_result=bool(re.fullmatch(r"refs/merge-requests/\d+/(merge|train)", p.get("ref") or "")),
                     jobs=[{k: j.get(k) for k in ("id", "name", "stage", "status", "web_url", "allow_failure")} for j in jobs])
 
     def discussions(self, rev_id):

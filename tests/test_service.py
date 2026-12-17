@@ -117,3 +117,45 @@ def test_fork(api, iid):
     rev = api.post("/api/open", json={"project": PROJECT, "iid": iid}).json()["revision"]
     r = api.get(f"/api/revisions/{rev}").json()
     assert r["mr"]["fork"] and r["mr"]["draft"] and [f["path"] for f in r["files"]] == ["README.md", "docs/ledger.md"]
+
+
+def test_link_in_another_case_is_the_same_review(app, api, rev):
+    app.service.demo.overrides["/projects/ACME/Payments/checkout-service"] = app.service.demo.answer(f"/projects/{PROJECT}")
+    assert api.post("/api/open", json={"project": "ACME/Payments/checkout-service", "iid": 42}).json()["revision"] == rev
+
+
+def test_pipeline_of_a_fork(app, api):
+    rev = api.post("/api/open", json={"project": PROJECT, "iid": 43}).json()["revision"]
+    p = api.get(f"/api/revisions/{rev}/pipelines").json()
+    assert p["pipeline"]["status"] == "failed" and len(p["jobs"]) == 4 and p["jobs_problem"] is None
+    app.service.demo.overrides["/projects/12/pipelines/943/jobs"] = 403
+    p = api.get(f"/api/revisions/{rev}/pipelines").json()
+    assert p["pipeline"]["status"] == "failed" and p["jobs"] == [] and "not allowed" in p["jobs_problem"]
+
+
+def test_number_of_a_deleted_draft_is_not_reused(api, rev):
+    new = lambda: api.post(f"/api/revisions/{rev}/drafts", json={"body": "x"}).json()["id"]  # noqa: E731
+    first = new()
+    api.delete(f"/api/drafts/{first}")
+    assert new() != first and api.patch(f"/api/drafts/{first}", json={"body": "from an old window"}).status_code == 404
+
+
+def test_recent_follows_opening_order(api, rev):
+    for iid in (43, 42):
+        api.post("/api/open", json={"project": PROJECT, "iid": iid})
+    assert [r["iid"] for r in api.get("/api/recent").json()] == [42, 43]
+
+
+def test_drafts_from_the_first_database_version_are_kept(tmp_path, monkeypatch):
+    from review_workbench import db
+    monkeypatch.setattr(db, "MIGRATIONS", db.MIGRATIONS[:1])
+    old = db.Database(tmp_path / "a.db")
+    with old.write() as c:
+        c.execute("INSERT INTO revision VALUES(1,'i','p',1,'a','b','c',1,'t','{}')")
+        c.execute("INSERT INTO draft(id, revision_id, body, created_at, updated_at) VALUES(7,1,'kept','t','t')")
+    monkeypatch.undo()
+    new = db.Database(tmp_path / "a.db")
+    assert new.one("SELECT id, body FROM draft") == {"id": 7, "body": "kept"}
+    with new.write() as c:
+        c.execute("DELETE FROM draft")
+        assert c.execute("INSERT INTO draft(revision_id, body, created_at, updated_at) VALUES(1,'x','t','t')").lastrowid == 8

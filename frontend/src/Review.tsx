@@ -19,57 +19,75 @@ export function ThreadCard({ thread, rev }: { thread: Thread; rev: Revision }) {
   </article>
 }
 
+/** A draft being written. It lives outside the editor component, so redrawing the screen cannot lose it. */
+export interface Writing { id?: number; body: string; saved: string; target?: Target; chain: Promise<boolean>; dropped: boolean }
+export const write = (from: { draft?: Draft; target?: Target } = {}): Writing => ({ id: from.draft?.id, body: from.draft?.body ?? '', saved: from.draft?.body ?? '', target: from.target, chain: Promise.resolve(true), dropped: false })
+const dirty = (w: Writing) => !w.dropped && w.body !== w.saved && !!w.body.trim()
+const unsaved = new Set<Writing>()
+addEventListener('beforeunload', e => { if ([...unsaved].some(dirty)) e.preventDefault() })
+
+/** Moves a draft to other lines. Positions are fixed when a draft is stored, so a stored one is replaced. */
+export const retarget = (w: Writing, target: Target) => w.chain = w.chain.then(async () => {
+  if (w.id) { try { await api('DELETE', `/drafts/${w.id}`) } catch { return false } w.id = undefined; w.saved = '' }
+  w.target = target; return true
+})
+
 /** Saves while you type, so a crash or a closed tab loses at most a moment of work. */
-export function DraftEditor({ rev, target, draft, onCreated, onClose }: { rev: Revision; target?: Target; draft?: Draft; onCreated?: (id: number) => void; onClose: () => void }) {
-  const client = useQueryClient(), [body, setBody] = useState(draft?.body ?? ''), [state, setState] = useState<'idle' | 'saving' | 'saved'>('idle'), [error, setError] = useState<unknown>(null)
-  const live = useRef({ id: draft?.id, body, saved: draft?.body ?? '', chain: Promise.resolve(true), dropped: false })
-  live.current.body = body
-  const flush = () => live.current.chain = live.current.chain.then(async () => {
-    const l = live.current, text = l.body
-    if (l.dropped || text === l.saved || !text.trim()) return true
+export function DraftEditor({ rev, writing: w, onCreated, onClose }: { rev: Revision; writing: Writing; onCreated?: () => void; onClose: () => void }) {
+  const client = useQueryClient(), [body, setBody] = useState(w.body), [state, setState] = useState<'idle' | 'saving' | 'saved'>('idle'), [error, setError] = useState<unknown>(null), timer = useRef(0)
+  const flush = () => w.chain = w.chain.then(async () => {
+    const text = w.body
+    if (!dirty(w)) return true
     setState('saving')
     try {
-      if (l.id) await api('PATCH', `/drafts/${l.id}`, { body: text })
-      else { l.id = (await api<{ id: number }>('POST', `/revisions/${rev.id}/drafts`, { body: text, ...target })).id; onCreated?.(l.id) }
-      l.saved = text; setError(null); setState('saved'); client.invalidateQueries({ queryKey: ['drafts'] }); return true
+      if (w.id) await api('PATCH', `/drafts/${w.id}`, { body: text })
+      else { w.id = (await api<{ id: number }>('POST', `/revisions/${rev.id}/drafts`, { body: text, ...w.target })).id; onCreated?.() }
+      w.saved = text; setError(null); setState('saved'); client.invalidateQueries({ queryKey: ['drafts'] }); return true
     } catch (e) { setError(e); setState('idle'); return false }
   })
-  useEffect(() => { const t = setTimeout(flush, 600); return () => clearTimeout(t) }, [body])
-  useEffect(() => () => { flush() }, [])
+  useEffect(() => { w.body = body; if (dirty(w) && !timer.current) timer.current = window.setTimeout(() => { timer.current = 0; flush() }, 600) }, [body, w.target])
+  useEffect(() => {
+    let gone = false
+    const again = () => { flush() }
+    unsaved.add(w); addEventListener('rw-signed-in', again)
+    // Keep trying after the editor is gone: the server may be restarting.
+    const leave = async () => { if (await flush()) { unsaved.delete(w); removeEventListener('rw-signed-in', again) } else if (gone) setTimeout(leave, 3000) }
+    return () => { gone = true; clearTimeout(timer.current); timer.current = 0; leave() }
+  }, [])
   const finish = async () => { if (await flush()) onClose() }
   const discard = async () => {
-    const l = live.current; l.dropped = true; await l.chain
-    try { if (l.id) { await api('DELETE', `/drafts/${l.id}`); client.invalidateQueries({ queryKey: ['drafts'] }) } onClose() } catch (e) { l.dropped = false; setError(e) }
+    w.dropped = true; await w.chain
+    try { if (w.id) { await api('DELETE', `/drafts/${w.id}`); client.invalidateQueries({ queryKey: ['drafts'] }) } onClose() } catch (e) { w.dropped = false; setError(e) }
   }
   return <div className="editing">
-    <textarea aria-label="Draft comment" rows={4} value={body} onChange={e => setBody(e.target.value)} placeholder="Write a draft. Markdown works."
-      onKeyDown={e => { if (e.key === 'Escape' || (e.key === 'Enter' && (e.metaKey || e.ctrlKey))) { e.preventDefault(); body.trim() || !live.current.id ? finish() : discard() } }} />
+    <textarea aria-label="Draft comment" rows={4} value={body} onChange={e => { w.body = e.target.value; setBody(e.target.value) }} placeholder="Write a draft. Markdown works."
+      onKeyDown={e => { if (e.key === 'Escape' || (e.key === 'Enter' && (e.metaKey || e.ctrlKey))) { e.preventDefault(); body.trim() || !w.id ? finish() : discard() } }} />
     {!!error && <Failure error={error} retry={flush} />}
-    <div className="buttons"><button className="primary" disabled={!body.trim()} onClick={finish}>Done</button><button onClick={discard}>{live.current.id ? 'Delete draft' : 'Cancel'}</button>
-      <span className="hint" role="status">{state === 'saving' ? 'Saving…' : state === 'saved' && body === live.current.saved ? 'Saved on this computer' : ''}</span></div>
+    <div className="buttons"><button className="primary" disabled={!body.trim()} onClick={finish}>Done</button><button onClick={discard}>{w.id ? 'Delete draft' : 'Cancel'}</button>
+      <span className="hint" role="status">{state === 'saving' ? 'Saving…' : state === 'saved' && body === w.saved ? 'Saved on this computer' : ''}</span></div>
   </div>
 }
 
 const place = (d: Draft) => d.path === null ? 'General draft' : `Draft on ${lines(d.start_side === d.end_side ? d.start_line : null, d.end_line)}${d.end_side === 'old' ? ' (old version)' : ''}`
 export function DraftCard({ draft, rev, inPanel }: { draft: Draft; rev: Revision; inPanel?: boolean }) {
-  const [editing, setEditing] = useState(false), client = useQueryClient(), [error, setError] = useState<unknown>(null)
+  const [editing, setEditing] = useState<Writing | null>(null), client = useQueryClient(), [error, setError] = useState<unknown>(null)
   const remove = async () => { if (!confirm('Delete this draft?')) return; try { await api('DELETE', `/drafts/${draft.id}`); client.invalidateQueries({ queryKey: ['drafts'] }) } catch (e) { setError(e) } }
   return <article className="card draft" aria-label={place(draft)}>
     <header><b>{place(draft)}</b> <span className="hint">only on this computer</span></header>
     {inPanel && draft.path && <><p className="mono where">{draft.path}</p><pre className="excerpt">{draft.excerpt}</pre></>}
-    {editing ? <DraftEditor rev={rev} draft={draft} onClose={() => setEditing(false)} /> : <><Markdown text={draft.body} /><div className="buttons"><button onClick={() => setEditing(true)}>Edit</button><button onClick={remove}>Delete</button></div></>}
+    {editing ? <DraftEditor rev={rev} writing={editing} onClose={() => setEditing(null)} /> : <><Markdown text={draft.body} /><div className="buttons"><button onClick={() => setEditing(write({ draft }))}>Edit</button><button onClick={remove}>Delete</button></div></>}
     {!!error && <Failure error={error} />}
   </article>
 }
-export const Composer = ({ rev, target, onCreated, onClose }: { rev: Revision; target: Target; onCreated: (id: number) => void; onClose: () => void }) => (
+export const Composer = ({ rev, target, writing, onCreated, onClose }: { rev: Revision; target: Target; writing: Writing; onCreated: () => void; onClose: () => void }) => (
   <article className="card draft" aria-label="New draft"><header><b>New draft on {lines(target.start.side === target.end.side ? target.start.line : null, target.end.line)}</b> <span className="hint">only on this computer. Shift-click a line number to cover more lines.</span></header>
-    <DraftEditor rev={rev} target={target} onCreated={onCreated} onClose={onClose} /></article>
+    <DraftEditor rev={rev} writing={writing} onCreated={onCreated} onClose={onClose} /></article>
 )
 
 export function ReviewPanel({ rev, show, setShow, jump }: { rev: Revision; show: 'discussions' | 'drafts'; setShow: (s: 'discussions' | 'drafts') => void; jump: (path: string, at: At) => void }) {
-  const threads = useThreads(rev), drafts = useDrafts(rev), [writing, setWriting] = useState(false), [created, setCreated] = useState<number | null>(null), [hide, setHide] = useState(false)
+  const threads = useThreads(rev), drafts = useDrafts(rev), [writing, setWriting] = useState<Writing | null>(null), [, created] = useState(0), [hide, setHide] = useState(false)
   const all = threads.data?.threads ?? [], open = all.filter(t => t.resolvable && !t.resolved).length
-  const mine = (drafts.data ?? []).filter(d => d.revision_id === rev.id && d.id !== created), older = (drafts.data ?? []).filter(d => d.revision_id !== rev.id)
+  const mine = (drafts.data ?? []).filter(d => d.revision_id === rev.id && d.id !== writing?.id), older = (drafts.data ?? []).filter(d => d.revision_id !== rev.id)
   return <aside className="side" aria-label="Review">
     <div className="switch" role="tablist"><button role="tab" aria-selected={show === 'discussions'} onClick={() => setShow('discussions')}>Discussions{threads.data && ` (${open} open)`}</button><button role="tab" aria-selected={show === 'drafts'} onClick={() => setShow('drafts')}>My drafts{drafts.data && ` (${drafts.data.length})`}</button></div>
     {show === 'discussions' ? <div className="scroll list">
@@ -84,7 +102,7 @@ export function ReviewPanel({ rev, show, setShow, jump }: { rev: Revision; show:
     </div> : <div className="scroll list">
       {drafts.error && <Failure error={drafts.error} retry={() => drafts.refetch()} />}
       <p className="hint">Drafts stay on this computer. This version cannot send them to GitLab.</p>
-      {writing ? <article className="card draft" aria-label="New general draft"><header><b>New general draft</b></header><DraftEditor rev={rev} onCreated={setCreated} onClose={() => { setWriting(false); setCreated(null) }} /></article> : <button onClick={() => setWriting(true)}>Write a general draft</button>}
+      {writing ? <article className="card draft" aria-label="New general draft"><header><b>New general draft</b></header><DraftEditor rev={rev} writing={writing} onCreated={() => created(n => n + 1)} onClose={() => setWriting(null)} /></article> : <button onClick={() => setWriting(write())}>Write a general draft</button>}
       {mine.map(d => d.path === null ? <DraftCard key={d.id} draft={d} rev={rev} inPanel /> : <div key={d.id}><button className="where mono" title={d.path} onClick={() => jump(d.path!, { side: d.end_side, line: d.end_line })}>{d.path.split('/').pop()}:{d.end_line}</button><div className="card draft brief"><Markdown text={d.body} /></div></div>)}
       {!!older.length && <><h2>Written on other versions</h2><p className="hint">These stay with the version they were written on, because the code may have moved since.</p>{older.map(d => <div key={d.id}><p className="where hint">{d.version ? `Version ${d.version}` : short(d.head_sha)}</p><DraftCard draft={d} rev={rev} inPanel /></div>)}</>}
     </div>}

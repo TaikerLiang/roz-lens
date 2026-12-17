@@ -19,7 +19,7 @@ export interface Draft { id: number; revision_id: number; version: number | null
 export interface Note { id: number; author: Person; created_at: string; edited: boolean; body: string }
 export interface Thread { id: string; kind: 'general' | 'inline' | 'outdated' | 'unplaced'; path?: string; line?: number; side?: Side; start_line?: number | null; resolvable: boolean; resolved: boolean; notes: Note[] }
 export interface Hit { path: string; line: number; column: number; text: string }
-export interface Pipelines { pipeline: { id: number; status: string; sha: string; web_url: string } | null; for_this_revision: boolean; jobs_complete: boolean; jobs: { id: number; name: string; stage: string; status: string; web_url: string; allow_failure: boolean }[] }
+export interface Pipelines { pipeline: { id: number; status: string; sha: string; web_url: string } | null; for_this_revision: boolean; jobs_complete: boolean; jobs_problem: string | null; merge_result: boolean; jobs: { id: number; name: string; stage: string; status: string; web_url: string; allow_failure: boolean }[] }
 
 export class ApiError extends Error { constructor(public status: number, public code: string, message: string) { super(message) } }
 

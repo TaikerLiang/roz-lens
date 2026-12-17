@@ -48,9 +48,15 @@ class TokenStore:
             return False
 
     def clear(self, instance):
+        """Returns False if a stored token is still there."""
         self._memory.pop(instance, None)
         try:
-            if self._backend and self._backend.get_password(SERVICE, instance):
-                self._backend.delete_password(SERVICE, instance)
+            stored = self._backend and self._backend.get_password(SERVICE, instance)
         except Exception:
-            pass
+            return True
+        try:
+            if stored:
+                self._backend.delete_password(SERVICE, instance)
+            return True
+        except Exception:
+            return False

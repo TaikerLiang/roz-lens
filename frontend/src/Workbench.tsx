@@ -24,7 +24,7 @@ function Loaded({ id, prefs, save, demo, rev }: Props & { rev: Revision }) {
   const client = useQueryClient()
   const [{ tabs, active }, setTabs] = useState<{ tabs: Tab[]; active: number }>(() => rev.tabs ?? { tabs: [{ kind: 'overview', path: '', commit: null, top: 1 }], active: 0 })
   const [left, setLeft] = useState<'changes' | 'files' | 'search'>('changes'), [right, setRight] = useState<'discussions' | 'drafts'>('discussions'), [commit, setCommit] = useState<string | null>(null)
-  const [search, setSearch] = useState<Search>({ q: '', regex: false, case: false, glob: '' }), [dialog, setDialog] = useState<'quick' | 'help' | null>(null), [jump, setJump] = useState<Jump | null>(null), [error, setError] = useState<unknown>(null), [refreshing, setRefreshing] = useState(false)
+  const [search, setSearch] = useState<Search>({ q: '', regex: false, case: false, glob: '' }), [dialog, setDialog] = useState<'quick' | 'help' | null>(null), [jump, setJump] = useState<Jump | null>(null), jumped = useRef(0), [error, setError] = useState<unknown>(null), [refreshing, setRefreshing] = useState(false)
   const tree = useQuery({ queryKey: ['tree', id], queryFn: () => get<{ path: string; kind: string }[]>(`/revisions/${id}/tree`), enabled: left === 'files' })
   const inCommit = useQuery({ queryKey: ['commit-files', id, commit], queryFn: () => get<ChangedFile[]>(`/revisions/${id}/commit-files` + query({ commit })), enabled: !!commit })
   const files = commit ? inCommit.data : rev.files, tab = tabs[active] as Tab | undefined, viewed = new Set(rev.viewed), newest = rev.revisions.find(r => r.id === rev.latest)
@@ -58,7 +58,7 @@ function Loaded({ id, prefs, save, demo, rev }: Props & { rev: Revision }) {
     if (run[key]) { e.preventDefault(); run[key]() }
   }
   useEffect(() => { const f = (e: KeyboardEvent) => keys.current(e); addEventListener('keydown', f, true); return () => removeEventListener('keydown', f, true) }, [])
-  const pane = tab && { rev, tab, prefs, jump: jump?.path === tab.path ? jump : null, onTop: remember }, key = tab && tab.kind + tab.path + tab.commit
+  const pane = tab && { rev, tab, prefs, jump: jump?.path === tab.path ? jump : null, jumped, onTop: remember }, key = tab && tab.kind + tab.path + tab.commit
 
   return <div className="workbench" style={{ gridTemplateColumns: `${prefs.left_open ? `${prefs.left}px 5px` : '0 0'} minmax(0, 1fr) ${prefs.right_open ? `5px ${prefs.right}px` : '0 0'}` }}>
     <header className="bar">

@@ -7,7 +7,7 @@ Needs Python 3.12+, Node 20.19+ or 22.12+, Git and OpenSSH. Packages come from w
 ```sh
 # Python packages: with uv ...
 uv venv --python 3.12 && uv pip sync --require-hashes requirements.lock
-# ... or with pip
+# ... or with pip (on Ubuntu this needs the python3-venv system package)
 python3.12 -m venv .venv && .venv/bin/python -m pip install --require-hashes -r requirements.lock
 
 # Interface

@@ -71,12 +71,15 @@ class FileDiff:
         except UnicodeDecodeError:
             self.old_text, self.new_text = git.text(old), git.text(new)
             self.reason = "This file is not UTF-8, so line positions cannot be verified."
-        if any("\r" in line.rstrip("\r") for t in (self.old_text, self.new_text) for line in t.split("\n")):
+        if any("\r" in line.removesuffix("\r") for t in (self.old_text, self.new_text) for line in t.split("\n")):
             # Editors treat a bare carriage return as a line break and Git does not. Show it as a symbol instead.
             self.old_text, self.new_text = (re.sub(r"\r(?!\n)", "␍", t) for t in (self.old_text, self.new_text))
             self.reason = self.reason or "This file contains bare carriage returns, so line positions cannot be verified."
-        paths = list(dict.fromkeys((":(literal)" + self.old_path, ":(literal)" + self.new_path)))
-        raw = git.text(git.run(repo, "diff", "--no-ext-diff", "--no-textconv", "--no-color", "-M", "--unified=10000000",
+        both = {self.old_path, self.new_path}
+        paths = [":(literal)" + p for p in sorted(both)]
+        # A path also matches a folder of the same name, which is a different change.
+        paths += [f":(exclude,literal){p}/" for p in sorted(both) if not any(q.startswith(p + "/") for q in both)]
+        raw = git.text(git.run(repo, "diff", "--no-ext-diff", "--no-textconv", "--no-color", git.RENAMES, "--unified=10000000",
                                *(["-w"] if ignore_whitespace else []), base, head, "--", *paths))
         self.rows = parse(raw)
         o, n = split(self.old_text), split(self.new_text)

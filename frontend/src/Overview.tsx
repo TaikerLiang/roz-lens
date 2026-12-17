@@ -18,8 +18,9 @@ export function Overview({ rev, showCommit }: { rev: Revision; showCommit: (sha:
     <h2>Pipeline</h2>
     {p.error && <Failure error={p.error} retry={() => p.refetch()} />}{p.isPending && <Busy>Loading the pipeline…</Busy>}
     {p.data && !p.data.pipeline && <p className="hint">This merge request has no pipeline.</p>}
-    {p.data?.pipeline && <><p><Badge status={p.data.pipeline.status} /> <a href={p.data.pipeline.web_url} target="_blank" rel="noopener noreferrer">Pipeline {p.data.pipeline.id}</a> <span className="hint">{p.data.for_this_revision ? 'for this version' : `for a different commit, ${short(p.data.pipeline.sha)}`}</span> <button onClick={() => p.refetch()} disabled={p.isFetching}>Refresh</button></p>
+    {p.data?.pipeline && <><p><Badge status={p.data.pipeline.status} /> <a href={p.data.pipeline.web_url} target="_blank" rel="noopener noreferrer">Pipeline {p.data.pipeline.id}</a> <span className="hint">{p.data.for_this_revision ? 'for this version' : p.data.merge_result ? 'for a test merge into the target branch' : `for a different commit, ${short(p.data.pipeline.sha)}`}</span> <button onClick={() => p.refetch()} disabled={p.isFetching}>Refresh</button></p>
       <table><tbody>{stages.map(s => <tr key={s}><th scope="row">{s}</th><td>{p.data.jobs.filter(j => j.stage === s).map(j => <a key={j.id} className="job" href={j.web_url} target="_blank" rel="noopener noreferrer"><Badge status={j.status} /> {j.name}{j.allow_failure && <span className="hint"> may fail</span>}</a>)}</td></tr>)}</tbody></table>
+      {p.data.jobs_problem && <p className="hint">The jobs could not be loaded. {p.data.jobs_problem}</p>}
       {!p.data.jobs_complete && <p className="hint">Only the first jobs are listed.</p>}</>}
     <h2>Commits ({rev.commits.length})</h2>
     <ul className="cards">{rev.commits.map(c => <li key={c.sha}><button onClick={() => showCommit(c.sha)}><b>{c.title}</b><span className="hint"><span className="mono">{short(c.sha)}</span> {c.author}, {when(c.date)}</span>{c.body && <span className="hint body">{c.body}</span>}</button></li>)}</ul>

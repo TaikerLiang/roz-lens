@@ -21,6 +21,7 @@ HARDEN = [
     "-c", "submodule.recurse=false", "-c", "gc.auto=0", "-c", "maintenance.auto=false",
 ]
 MAX_HITS = 500
+RENAMES = "--find-renames=30%"  # the threshold GitLab is understood to use; a difference only turns inline drafts off
 
 
 class GitError(Exception):
@@ -62,6 +63,11 @@ def text(raw):
     return raw.decode("utf-8", "replace")
 
 
+def names(raw):
+    """Paths are bytes. A name that is not UTF-8 stays distinct and readable, but cannot be opened."""
+    return raw.decode("utf-8", "backslashreplace")
+
+
 class GitStore:
     """One bare repository per GitLab project, owned by this app and separate from any developer clone."""
 
@@ -88,8 +94,16 @@ class GitStore:
             pin = f"refs/rw/mr/{iid}/{head}"
             if not self._has(repo, pin):
                 incoming = f"refs/rw/incoming/{iid}"
-                run(repo, "fetch", "-q", "--no-tags", "--no-write-fetch-head", "--", url,
-                    f"+refs/merge-requests/{iid}/head:{incoming}", network=self.protocol, timeout=1800)
+                fetch = lambda what: run(repo, "fetch", "-q", "--no-tags", "--no-write-fetch-head", "--", url, f"+{what}:{incoming}", network=self.protocol, timeout=1800)  # noqa: E731
+                try:
+                    fetch(f"refs/merge-requests/{iid}/head")
+                except GitError as e:
+                    if e.code != "ref_missing":
+                        raise
+                    try:  # GitLab removes the ref some time after a merge request is merged or closed
+                        fetch(head)
+                    except GitError:
+                        raise e from None
                 if text(run(repo, "rev-parse", incoming)).strip() != head:
                     raise GitError("mr_moved", "The merge request changed while it was being opened. Please try again.")
                 run(repo, "update-ref", pin, head)
@@ -108,8 +122,8 @@ class GitStore:
 
 def files(repo, base, head):
     """Every changed file, from local Git, so nothing is lost when GitLab truncates its own list."""
-    opts = ["diff", "--no-ext-diff", "--no-textconv", "-z", "-M"]
-    out, raw = {}, text(run(repo, *opts, "--raw", "--no-abbrev", base, head, "--")).split("\0")
+    opts = ["diff", "--no-ext-diff", "--no-textconv", "-z", RENAMES]
+    out, raw = {}, names(run(repo, *opts, "--raw", "--no-abbrev", base, head, "--")).split("\0")
     i = 0
     while i < len(raw) and raw[i].startswith(":"):
         old_mode, new_mode, _, _, status = raw[i][1:].split()
@@ -120,7 +134,7 @@ def files(repo, base, head):
         modes = {old_mode, new_mode}
         special = "submodule" if "160000" in modes else "symlink" if "120000" in modes else None
         out[old, new] = dict(old_path=old, new_path=new, path=new, status=kind, special=special, additions=0, deletions=0, binary=False)
-    num = text(run(repo, *opts, "--numstat", base, head, "--")).split("\0")
+    num = names(run(repo, *opts, "--numstat", base, head, "--")).split("\0")
     i = 0
     while i < len(num) and num[i]:
         add, rem, name = num[i].split("\t", 2)
@@ -146,7 +160,7 @@ def parent(repo, sha):
 
 def tree(repo, sha):
     kinds = {"120000": "symlink", "160000": "submodule"}
-    rows = (e.split("\t", 1) for e in text(run(repo, "ls-tree", "-r", "-z", sha)).split("\0") if e)
+    rows = (e.split("\t", 1) for e in names(run(repo, "ls-tree", "-r", "-z", sha)).split("\0") if e)
     return [dict(path=p, kind=kinds.get(meta.split()[0], "file")) for meta, p in rows]
 
 
@@ -170,19 +184,24 @@ def search(repo, sha, query, regex=False, case=False, glob=""):
     args += ["-e", query, sha, "--"]
     if glob:
         args.append(":(glob)" + (glob if "/" in glob else "**/" + glob))
-    p = subprocess.Popen(["git", *HARDEN, "-C", str(repo), *args], env=ENV, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    p = subprocess.Popen(["git", *HARDEN, "-C", str(repo), *args], env={**ENV, "LC_ALL": "C.UTF-8"}, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     timed_out = threading.Event()
     timer = threading.Timer(20, lambda: (timed_out.set(), p.kill()))
     timer.start()
     hits, truncated = [], False
     try:
+        record = b""
         for raw in p.stdout:
-            name, line, column, content = raw.rstrip(b"\r\n").split(b"\0", 3)
+            record += raw
+            if record.count(b"\0") < 3:  # the file's name contains a line break
+                continue
+            name, line, column, content = record.rstrip(b"\r\n").split(b"\0", 3)
+            record = b""
             if len(hits) == MAX_HITS:
                 truncated = True
                 p.kill()
                 break
-            hits.append(dict(path=text(name[41:]), line=int(line), column=int(column), text=text(content[:400])))
+            hits.append(dict(path=names(name[41:]), line=int(line), column=int(column), text=text(content[:400])))
         err = p.stderr.read()
         code = p.wait()
     finally:

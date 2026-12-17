@@ -168,7 +168,7 @@ def create_app(service: Service, port: int, announce, static: Path | None = None
 
     @app.delete("/api/token", status_code=204)
     def forget():
-        s.tokens.clear(s.instance)
+        s.forget_token()
 
     @app.get("/api/preferences")
     def preferences():

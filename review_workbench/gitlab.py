@@ -65,14 +65,17 @@ class ReadClient:
     def __init__(self, url, token, ca_file=None, timeout=30):
         self._base, self._token, self._timeout = check_origin(url).geturl() + "/api/v4", token, timeout
         https = urllib.request.HTTPSHandler(context=ssl.create_default_context(cafile=ca_file))
-        self._open = urllib.request.build_opener(_NoRedirect, https).open
+        local = [urllib.request.ProxyHandler({})] if check_origin(url).scheme == "http" else []  # loopback never goes through a proxy
+        self._open = urllib.request.build_opener(_NoRedirect, https, *local).open
 
     def __repr__(self):
         return "ReadClient(<redacted>)"
 
     def get(self, op, project=None, iid=None, pipeline=None, **query):
         path = READ_OPS[op]
-        if project is not None and not (PROJECT.fullmatch(project) and ".." not in project):
+        if type(project) is int and project > 0:
+            project = str(project)
+        elif project is not None and not (type(project) is str and PROJECT.fullmatch(project) and ".." not in project):
             raise ValueError("invalid project path")
         if any(n is not None and (type(n) is not int or n < 1) for n in (iid, pipeline)):
             raise ValueError("ids must be positive integers")
