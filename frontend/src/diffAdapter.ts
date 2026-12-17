@@ -45,8 +45,11 @@ export interface DiffView {
   setInsets(insets: Inset[]): void
   highlight(range: { start: Anchor; end: Anchor } | null): void
   reveal(at: Anchor): boolean
+  /** The row at the top, numbered the same way in every layout. */
   top(): number
-  setTop(line: number): void
+  setTop(row: number): void
+  /** The selected lines of the focused side. */
+  selection(): { start: Anchor; end: Anchor } | null
   focus(): void
   dispose(): void
 }
@@ -56,6 +59,7 @@ export interface DiffOptions {
   looseContext?: boolean
   canAnchor?: (a: Anchor) => boolean
   onAnchor?: (a: Anchor, extend: boolean) => void
+  onScroll?: () => void
 }
 
 const splitLines = (t: string) => { const l = t.split('\n'); if (l.at(-1) === '') l.pop(); return l }
@@ -83,10 +87,11 @@ export function createDiffView(host: HTMLElement, opt: DiffOptions): DiffView {
   function pane(el: HTMLElement, shown: Row[], text: string[], label: string, extra: monaco.editor.IStandaloneEditorConstructionOptions = {}) {
     // A carriage return before the newline is part of Git's line, not a line break of its own.
     const model = monaco.editor.createModel(text.map(l => l.replace(/\r$/, '')).join('\n'), opt.language)
+    model.updateOptions({ bracketColorizationOptions: { enabled: false, independentColorPoolPerBracketType: false } })
     own.push(model)
     if (model.getLineCount() !== Math.max(text.length, 1)) throw new Error('The editor splits lines differently from Git.')
     const ed = monaco.editor.create(el, { model, readOnly: true, domReadOnly: true, automaticLayout: true, scrollBeyondLastLine: false, wordWrap: 'off', folding: false, minimap: { enabled: false }, glyphMargin: true, lineDecorationsWidth: 18, lineNumbersMinChars: 4,
-      fontSize: opt.fontSize, fontFamily: 'ui-monospace, "SF Mono", Menlo, "Ubuntu Mono", "DejaVu Sans Mono", monospace', renderLineHighlight: 'none', occurrencesHighlight: 'off', selectionHighlight: false, matchBrackets: 'never', bracketPairColorization: { enabled: false }, links: false, hover: { enabled: false }, contextmenu: false, unicodeHighlight: { ambiguousCharacters: false }, ariaLabel: label, ...extra })
+      fontSize: opt.fontSize, fontFamily: 'ui-monospace, "SF Mono", Menlo, "Ubuntu Mono", "DejaVu Sans Mono", monospace', renderLineHighlight: 'none', occurrencesHighlight: 'off', selectionHighlight: false, matchBrackets: 'never', stickyScroll: { enabled: false }, links: false, hover: { enabled: false }, contextmenu: false, unicodeHighlight: { ambiguousCharacters: false }, ariaLabel: label, ...extra })
     own.push(ed)
     ed.createDecorationsCollection(shown.flatMap(([kind], i) => kind === 'ctx' ? [] : [{ range: new monaco.Range(i + 1, 1, i + 1, 1), options: { isWholeLine: true, className: `row-${kind}`, marginClassName: `row-${kind}`, linesDecorationsClassName: `sign-${kind}` } }]))
     const zoneTypes = new Set<number>([monaco.editor.MouseTargetType.GUTTER_VIEW_ZONE, monaco.editor.MouseTargetType.CONTENT_VIEW_ZONE, monaco.editor.MouseTargetType.OVERLAY_WIDGET])
@@ -100,8 +105,8 @@ export function createDiffView(host: HTMLElement, opt: DiffOptions): DiffView {
     return ed
   }
 
-  const panes: { ed: Editor; lineOf: LineOf; marks: monaco.editor.IEditorDecorationsCollection }[] = []
-  const add = (ed: Editor, lineOf: LineOf) => panes.push({ ed, lineOf, marks: ed.createDecorationsCollection() })
+  const panes: { ed: Editor; shown: Row[]; lineOf: LineOf; marks: monaco.editor.IEditorDecorationsCollection }[] = []
+  const add = (ed: Editor, shown: Row[], lineOf: LineOf) => panes.push({ ed, shown, lineOf, marks: ed.createDecorationsCollection() })
   let visual: [Row | null, Row | null][] = []           // what sits beside what; null is padding
   host.replaceChildren()
   try {
@@ -109,8 +114,8 @@ export function createDiffView(host: HTMLElement, opt: DiffOptions): DiffView {
       const els = (['old', 'new'] as const).map(side => { const d = document.createElement('div'); d.className = 'pane'; d.dataset.side = side; return d })
       host.append(...els)
       const left = rows.filter(r => r[1] !== null), right = rows.filter(r => r[2] !== null)
-      add(pane(els[0], left, o, `${opt.label}, old version`), r => r[1])
-      add(pane(els[1], right, n, `${opt.label}, new version`), r => r[2])
+      add(pane(els[0], left, o, `${opt.label}, old version`), left, r => r[1])
+      add(pane(els[1], right, n, `${opt.label}, new version`), right, r => r[2])
       let dels: Row[] = [], adds: Row[] = []
       const flush = () => { for (let i = 0; i < Math.max(dels.length, adds.length); i++) visual.push([dels[i] ?? null, adds[i] ?? null]); dels = []; adds = [] }
       for (const r of rows) { if (r[0] === 'ctx') { flush(); visual.push([r, r]) } else (r[0] === 'del' ? dels : adds).push(r) }
@@ -122,7 +127,7 @@ export function createDiffView(host: HTMLElement, opt: DiffOptions): DiffView {
       const gone = layout === 'file' && !n.length         // a deleted file has only an old side
       const shown = layout === 'unified' ? rows : rows.filter(r => gone ? r[1] !== null : r[2] !== null)
       const at = new Map(shown.map((r, i) => [r, i + 1])), width = String(Math.max(o.length, n.length)).length, pad = (v: number | null) => String(v ?? '').padStart(width, '\u2007')
-      add(pane(el, shown, shown.map(r => r[2] !== null ? n[r[2] - 1] : o[r[1]! - 1]), opt.label, layout === 'unified' ? { lineNumbersMinChars: 2 * width + 2, lineNumbers: i => { const r = shown[i - 1]; return r ? `${pad(r[1])} ${pad(r[2])}` : '' } } : {}), r => at.get(r) ?? null)
+      add(pane(el, shown, shown.map(r => r[2] !== null ? n[r[2] - 1] : o[r[1]! - 1]), opt.label, layout === 'unified' ? { lineNumbersMinChars: 2 * width + 2, lineNumbers: i => { const r = shown[i - 1]; return r ? `${pad(r[1])} ${pad(r[2])}` : '' } } : {}), shown, r => at.get(r) ?? null)
       visual = shown.map(r => [r, r])
     }
   } catch (e) { dispose(); throw e }
@@ -131,7 +136,8 @@ export function createDiffView(host: HTMLElement, opt: DiffOptions): DiffView {
   rows.forEach((r, i) => { if (r[1] !== null) rowAt.set('old' + r[1], i); if (r[2] !== null) rowAt.set('new' + r[2], i) })
   const find = (a: Anchor) => rows[rowAt.get(a.side + a.line) ?? -1] as Row | undefined
   const visualIndex = new Map<Row, number>(); visual.forEach((v, i) => v.forEach(r => r && visualIndex.set(r, i)))
-  const primary = panes[panes.length - 1]
+  const primary = panes.findLast(p => p.shown.length) ?? panes[0], rowIndex = new Map(rows.map((r, i) => [r, i]))
+  own.push(primary.ed.onDidScrollChange(e => { if (e.scrollTopChanged) opt.onScroll?.() }))
 
   // Insets (threads, drafts) need a gap of equal height on every side so that rows stay aligned.
   let slots: { zoneIds: string[][]; widgets: [Editor, monaco.editor.IOverlayWidget][]; observer?: ResizeObserver } = { zoneIds: panes.map(() => []), widgets: [] }
@@ -191,7 +197,16 @@ export function createDiffView(host: HTMLElement, opt: DiffOptions): DiffView {
       const p = panes.find(p => p.lineOf(r) !== null && (layout !== 'split' || (at.side === 'old') === (p === panes[0]))); if (!p) return false
       p.ed.revealLineInCenter(p.lineOf(r)!, monaco.editor.ScrollType.Immediate); return true
     },
-    top: () => primary.ed.getVisibleRanges()[0]?.startLineNumber ?? 1,
-    setTop: line => primary.ed.setScrollTop(line > 1 ? primary.ed.getTopForLineNumber(Math.min(line, primary.ed.getModel()!.getLineCount())) : 0),
+    top: () => { const r = primary.shown[(primary.ed.getVisibleRanges()[0]?.startLineNumber ?? 1) - 1]; return r ? rowIndex.get(r)! + 1 : 1 },
+    setTop(row) {
+      const r = row > 1 && rows.slice(row - 1).find(r => primary.shown.includes(r))
+      primary.ed.setScrollTop(r ? primary.ed.getTopForLineNumber(primary.lineOf(r)!) : 0)
+    },
+    selection() {
+      const p = panes.find(p => p.ed.hasTextFocus()), s = p?.ed.getSelection(); if (!p || !s) return null
+      const last = s.endLineNumber > s.startLineNumber && s.endColumn === 1 ? s.endLineNumber - 1 : s.endLineNumber
+      const a = p.shown[s.startLineNumber - 1], b = p.shown[last - 1]
+      return a && b ? { start: anchorOf(a), end: anchorOf(b) } : null
+    },
   }
 }

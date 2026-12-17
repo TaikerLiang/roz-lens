@@ -1,0 +1,119 @@
+"""Revisions, discussions, drafts and progress through the HTTP API."""
+import pytest
+from conftest import PROJECT
+
+S = "src/main/java/com/acme/checkout/payment/PaymentService.java"
+
+
+def draft(api, rev, start, end=None, path=S, body="note"):
+    end = end or start
+    return api.post(f"/api/revisions/{rev}/drafts", json=dict(body=body, path=path, start=dict(side=start[0], line=start[1]), end=dict(side=end[0], line=end[1])))
+
+
+def test_links(app, api):
+    base = f"https://gitlab.demo.example/{PROJECT}"
+    for link in ("/-/merge_requests/42", "/-/merge_requests/42/diffs?x=1#note_3", "/merge_requests/42"):
+        assert api.post("/api/open", json={"url": base + link}).status_code == 200
+    for link, code in ((base, "bad_link"), (base + "/-/issues/1", "bad_link"), (f"https://evil.example/{PROJECT}/-/merge_requests/42", "wrong_host"), ("https://gitlab.demo.example/../x/-/merge_requests/1", "bad_link"), ("nonsense", "wrong_host")):
+        assert api.post("/api/open", json={"url": link}).json()["error"] == code
+
+
+def test_revision_and_commit(api, rev):
+    r = api.get(f"/api/revisions/{rev}").json()
+    assert (r["version"], len(r["files"]), len(r["commits"]), r["listed_by_gitlab"], r["mr"]["fork"]) == (1, 13, 4, 13, False)
+    sha = r["commits"][-1]["sha"]
+    files = [f["path"] for f in api.get(f"/api/revisions/{rev}/commit-files?commit={sha}").json()]
+    assert len(files) == 3 and S not in files
+    assert api.get(f"/api/revisions/{rev}/commit-files?commit={r['base_sha']}").status_code == 404
+    one = api.get(f"/api/revisions/{rev}/diff", params=dict(path=files[0], commit=sha)).json()
+    assert one["rows"] and one["no_inline"] and one["anchors"] == {"old": [], "new": []}
+    assert api.get(f"/api/revisions/{rev}/file", params={"path": "src/main/resources/logo.png"}).json()["unavailable"]
+
+
+def test_pipeline_names_its_revision(app, api, rev):
+    p = api.get(f"/api/revisions/{rev}/pipelines").json()
+    assert p["for_this_revision"] and [j["name"] for j in p["jobs"]][:2] == ["compile", "unit-tests"]
+    app.service.demo.overrides[f"/projects/{PROJECT}/merge_requests/42/pipelines"] = [dict(id=942, sha="0" * 40, status="failed", web_url="x")]
+    assert not api.get(f"/api/revisions/{rev}/pipelines").json()["for_this_revision"]
+    app.service.demo.overrides[f"/projects/{PROJECT}/merge_requests/42/pipelines"] = []
+    assert api.get(f"/api/revisions/{rev}/pipelines").json() == {"pipeline": None}
+
+
+def test_discussions_are_placed_or_explained(api, rev):
+    threads = api.get(f"/api/revisions/{rev}/discussions").json()["threads"]
+    assert [(t["kind"], t["resolved"]) for t in threads] == [("general", False), ("inline", False), ("inline", False), ("inline", True), ("outdated", False), ("general", False)]
+    assert (threads[1]["start_line"], threads[1]["line"], len(threads[1]["notes"])) == (57, 60, 2)
+
+
+def test_draft_rules(api, rev):
+    assert draft(api, rev, ("new", 57), ("new", 60)).status_code == 201
+    for start, end, path in ((("new", 1), None, S), (("new", 60), ("new", 57), S), (("new", 99999), None, S), (("new", 1), None, "src/main/resources/rates.csv"), (("new", 1), None, "src/main/resources/logo.png"), (("new", 1), None, "docs/operations/contacts.md")):
+        r = draft(api, rev, start, end, path)
+        assert (r.status_code, r.json()["error"]) == (409, "unverified_position") and len(r.json()["message"]) > 20
+    assert draft(api, rev, ("new", 1), path="README.md").status_code == 404
+    assert api.post(f"/api/revisions/{rev}/drafts", json={"body": "general"}).status_code == 201
+    inline, general = api.get(f"/api/revisions/{rev}/drafts").json()
+    assert inline["excerpt"].startswith("        while (response.isTemporary()") and general["path"] is None
+    assert api.patch(f"/api/drafts/{general['id']}", json={"body": "edited"}).status_code == 204
+    assert api.delete(f"/api/drafts/{inline['id']}").status_code == 204 == api.delete(f"/api/drafts/{general['id']}").status_code
+    assert api.delete(f"/api/drafts/{general['id']}").status_code == 404 and api.get(f"/api/revisions/{rev}/drafts").json() == []
+
+
+def test_everything_survives_a_restart_and_a_new_revision(start):
+    first = start()
+    with first.client() as c:
+        rev = c.post("/api/open", json={"project": PROJECT, "iid": 42}).json()["revision"]
+        draft(c, rev, ("new", 60), body="keep me")
+        c.put(f"/api/revisions/{rev}/viewed", json={"path": S, "viewed": True})
+        c.put(f"/api/revisions/{rev}/tabs", json={"tabs": [{"kind": "diff", "path": S, "top": 40}], "active": 0})
+        old = c.get(f"/api/revisions/{rev}/diff", params={"path": S}).json()
+    first.stop()
+    with start(new_revision=True).client() as c:
+        opened = c.post("/api/open", json={"project": PROJECT, "iid": 42}).json()
+        assert opened["revision"] == rev != opened["latest"]  # the user is told, not moved
+        r = c.get(f"/api/revisions/{rev}").json()
+        assert r["viewed"] == [S] and r["tabs"]["tabs"][0]["top"] == 40 and r["latest"] == opened["latest"] and len(r["revisions"]) == 2
+        assert c.get(f"/api/revisions/{rev}/diff", params={"path": S}).json() == old
+        new = c.get(f"/api/revisions/{opened['latest']}").json()
+        assert new["viewed"] == [] and new["version"] == 2 and new["tabs"] is None
+        kept, = c.get(f"/api/revisions/{opened['latest']}/drafts").json()
+        assert (kept["body"], kept["revision_id"], kept["end_line"]) == ("keep me", rev, 60)
+        assert c.put(f"/api/revisions/{opened['latest']}/current").status_code == 204
+        assert c.post("/api/open", json={"project": PROJECT, "iid": 42}).json()["revision"] == opened["latest"]
+
+
+def test_change_while_opening_is_refused(app, api, monkeypatch):
+    demo, calls, real = app.service.demo, [], app.service.demo.mr
+
+    def moving(iid):
+        calls.append(1)
+        return real(iid) if len(calls) == 1 else real(iid) | {"diff_refs": {"base_sha": "1" * 40, "start_sha": "1" * 40, "head_sha": "2" * 40}}
+    monkeypatch.setattr(demo, "mr", moving)
+    r = api.post("/api/open", json={"project": PROJECT, "iid": 42})
+    assert (r.status_code, r.json()["error"]) == (409, "mr_moved") and api.get("/api/recent").json() == []
+
+
+def test_older_gitlab_without_the_diffs_endpoint(app, api):
+    demo, mr = app.service.demo, f"/projects/{PROJECT}/merge_requests/42"
+    demo.overrides |= {mr + "/changes": {"changes": demo.diffs(42)}, mr + "/diffs": 404}
+    rev = api.post("/api/open", json={"project": PROJECT, "iid": 42}).json()["revision"]
+    assert api.get(f"/api/revisions/{rev}/diff", params={"path": S}).json()["no_inline"] is None
+
+
+def test_only_reads_reach_gitlab(app, api, rev):
+    draft(api, rev, ("new", 60))
+    for x in ("discussions", "pipelines"):
+        api.get(f"/api/revisions/{rev}/{x}")
+    assert {m for m, _ in app.service.demo.requests} == {"GET"}
+
+
+def test_unknown_things(api, rev):
+    assert api.get("/api/revisions/999").status_code == 404 == api.get(f"/api/revisions/{rev}/file", params={"path": "nope"}).status_code
+    assert api.put(f"/api/revisions/{rev}/viewed", json={"path": "README.md", "viewed": True}).status_code == 404
+
+
+@pytest.mark.parametrize("iid", [43])
+def test_fork(api, iid):
+    rev = api.post("/api/open", json={"project": PROJECT, "iid": iid}).json()["revision"]
+    r = api.get(f"/api/revisions/{rev}").json()
+    assert r["mr"]["fork"] and r["mr"]["draft"] and [f["path"] for f in r["files"]] == ["README.md", "docs/ledger.md"]

@@ -5,6 +5,7 @@ import socket
 import subprocess
 import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 import httpx
@@ -33,12 +34,15 @@ class App:
         while not self.server.started:
             time.sleep(0.01)
 
+    @contextmanager
     def client(self):
-        c = httpx.Client(base_url=self.url, headers={"Origin": self.url}, timeout=30)
-        c.headers["X-CSRF-Token"] = c.post("/api/session", json={"code": self.codes[-1]}).json()["csrf"]
-        return c
+        with httpx.Client(base_url=self.url, headers={"Origin": self.url}, timeout=30) as c:
+            c.headers["X-CSRF-Token"] = c.post("/api/session", json={"code": self.codes[-1]}).json()["csrf"]
+            yield c
 
     def stop(self):
+        if not self.thread.is_alive():
+            return
         self.server.should_exit = True
         self.thread.join(5)
         self.service.demo.close()

@@ -36,7 +36,7 @@ function Main() {
   const prefs = useQuery({ queryKey: ['preferences'], queryFn: () => get<Preferences>('/preferences') })
   const theme = prefs.data?.theme
   useEffect(() => { if (theme === 'system') delete document.documentElement.dataset.theme; else if (theme) document.documentElement.dataset.theme = theme }, [theme])
-  const save = (p: Partial<Preferences>) => { const next = { ...prefs.data!, ...p }; client.setQueryData(['preferences'], next); api('PUT', '/preferences', next).catch(() => {}) }
+  const save = (p: Partial<Preferences>) => { const next = { ...client.getQueryData<Preferences>(['preferences'])!, ...p }; client.setQueryData(['preferences'], next); api('PUT', '/preferences', next).catch(() => {}) }
   if (status.error || prefs.error) return <main className="gate"><Failure error={status.error ?? prefs.error} retry={() => { status.refetch(); prefs.refetch() }} /></main>
   if (!status.data || !prefs.data) return <Busy>Loading…</Busy>
   if (!status.data.url || !status.data.token || hash === '#/settings') return <Setup status={status.data} done={() => { location.hash = '#/'; status.refetch() }} />

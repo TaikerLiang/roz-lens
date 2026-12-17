@@ -1,55 +1,106 @@
 import { useQuery } from '@tanstack/react-query'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import { get, query, type Diff, type Layout, type Preferences, type Revision, type Row, type Tab } from './api'
-import { createDiffView, languageOf, setTheme, type DiffView } from './diffAdapter'
-import { Busy, Failure } from './ui'
+import { createDiffView, languageOf, setTheme, type Anchor, type DiffOptions, type DiffView } from './diffAdapter'
+import { Composer, DraftCard, ThreadCard, useDrafts, useThreads, type At, type Target } from './Review'
+import { Busy, Failure, short } from './ui'
 
 const darkMode = matchMedia('(prefers-color-scheme: dark)')
-function useEditorTheme(theme: Preferences['theme']) {
-  useEffect(() => { const f = () => setTheme(theme === 'dark' || (theme === 'system' && darkMode.matches)); f(); darkMode.addEventListener('change', f); return () => darkMode.removeEventListener('change', f) }, [theme])
-}
 const LAYOUTS: [Layout, string][] = [['split', 'Side by side'], ['unified', 'Unified'], ['file', 'Full file']]
+export interface Jump { path: string; at: At; n: number }
+interface Common { rev: Revision; tab: Tab; prefs: Preferences; jump: Jump | null; onTop: (tab: Tab, row: number) => void }
 
-export function DiffPane({ rev, tab, prefs, save, onTop, openFile }: { rev: Revision; tab: Tab; prefs: Preferences; save: (p: Partial<Preferences>) => void; onTop: (line: number) => void; openFile: (path: string) => void }) {
-  const [loose, setLoose] = useState(false), host = useRef<HTMLDivElement>(null), view = useRef<DiffView | null>(null), [broken, setBroken] = useState<string | null>(null)
-  const diff = useQuery({ queryKey: ['diff', rev.id, tab.path, tab.commit, loose], queryFn: () => get<Diff>(`/revisions/${rev.id}/diff` + query({ path: tab.path, commit: tab.commit, ignore_whitespace: loose })) })
-  useEditorTheme(prefs.theme)
-  const d = diff.data, top = useRef(tab.top)
+/** Keeps one editor alive for the given content, restores its position and follows jumps. */
+function useView({ tab, prefs, jump, onTop }: Common, options: DiffOptions | null, onMissing?: () => void) {
+  const host = useRef<HTMLDivElement>(null), view = useRef<DiffView | null>(null), top = useRef(tab.top), [made, setMade] = useState(0), [broken, setBroken] = useState<string | null>(null), latest = useRef(options)
+  latest.current = options
+  useEffect(() => { const f = () => setTheme(prefs.theme === 'dark' || (prefs.theme === 'system' && darkMode.matches)); f(); darkMode.addEventListener('change', f); return () => darkMode.removeEventListener('change', f) }, [prefs.theme])
   useEffect(() => {
-    if (!d || d.unavailable || !host.current) return
-    try { view.current = createDiffView(host.current, { oldText: d.old_text, newText: d.new_text, rows: d.rows, language: languageOf(tab.path), layout: prefs.layout, fontSize: prefs.font_size, label: tab.path, looseContext: loose }); setBroken(null) } catch (e) { setBroken((e as Error).message); return }
-    const v = view.current; v.setTop(top.current)
-    return () => { top.current = v.top(); onTop(top.current); v.dispose(); view.current = null }
-    // onTop is only used on the way out
-  }, [d, prefs.layout, prefs.font_size, loose, tab.path])
-  const f = d?.file
+    if (!options || !host.current) return
+    let timer = 0, v: DiffView
+    const note = () => { top.current = v.top(); onTop(tab, top.current) }
+    try { v = createDiffView(host.current, { ...options, canAnchor: a => !!latest.current?.canAnchor?.(a), onAnchor: (a, extend) => latest.current?.onAnchor?.(a, extend), onScroll: () => { clearTimeout(timer); timer = window.setTimeout(note, 400) } }) } catch (e) { setBroken((e as Error).message); return }
+    setBroken(null); view.current = v; v.setTop(top.current); setMade(n => n + 1)
+    return () => { clearTimeout(timer); note(); v.dispose(); view.current = null }
+  }, [options?.oldText, options?.newText, options?.rows, options?.layout, options?.fontSize])
+  useEffect(() => {
+    if (!jump || !view.current) return
+    if (view.current.reveal(jump.at)) view.current.highlight({ start: jump.at, end: jump.at }); else onMissing?.()
+  }, [jump, made])
+  return { host, view, made, broken }
+}
+
+export function DiffPane(p: Common & { save: (p: Partial<Preferences>) => void; openFile: (path: string) => void; viewed: boolean; setViewed: (v: boolean) => void; writeGeneral: () => void }) {
+  const { rev, tab, prefs, save } = p, [loose, setLoose] = useState(false)
+  const diff = useQuery({ queryKey: ['diff', rev.id, tab.path, tab.commit, loose], queryFn: () => get<Diff>(`/revisions/${rev.id}/diff` + query({ path: tab.path, commit: tab.commit, ignore_whitespace: loose })) })
+  const threads = useThreads(rev), drafts = useDrafts(rev), d = diff.data, f = d?.file
+  const [composer, setComposer] = useState<(Target & { id?: number; n: number }) | null>(null), [refused, setRefused] = useState<string | null>(null), nodes = useRef(new Map<string, HTMLElement>()), focus = useRef<string | null>(null), count = useRef(0)
+
+  const can = (a: Anchor) => !!d && d.anchors[a.side].some(([from, to]) => a.line >= from && a.line <= to)
+  const order = (a: At) => d!.rows.findIndex(r => r[a.side === 'old' ? 1 : 2] === a.line)
+  const compose = (start: At, end: At) => {
+    if (!d) return
+    const from = order(start), to = order(end), picked = d.rows.slice(from, to + 1).map((r): Anchor => r[2] !== null ? { side: 'new', line: r[2] } : { side: 'old', line: r[1]! })
+    if (d.no_inline || !picked.every(can)) { setRefused(d.no_inline ?? 'GitLab only accepts comments on changed lines and the few lines around them.'); return }
+    setRefused(null); const n = ++count.current; focus.current = 'composer' + n; setComposer({ path: tab.path, start, end, n })
+  }
+  const onAnchor = (a: Anchor, extend: boolean) => {
+    if (!extend || !composer) return compose(a, a)
+    const all = [composer.start, composer.end, a].sort((x, y) => order(x) - order(y))
+    if (composer.id) return compose(a, a)                // a saved draft never changes lines
+    compose(all[0], all[2])
+  }
+  const options: DiffOptions | null = d && !d.unavailable ? { oldText: d.old_text, newText: d.new_text, rows: d.rows, language: languageOf(tab.path), layout: prefs.layout, fontSize: prefs.font_size, label: tab.path, looseContext: loose, canAnchor: can, onAnchor } : null
+  const { host, view, made, broken } = useView(p, options, () => prefs.layout === 'file' && save({ layout: 'split' }))
+
+  const insets: (Anchor & { id: string; el: ReactNode })[] = []
+  if (!tab.commit && options) {
+    for (const t of threads.data?.threads ?? []) if (t.kind === 'inline' && t.path === tab.path) insets.push({ id: 't' + t.id, side: t.side!, line: t.line!, el: <ThreadCard thread={t} rev={rev} /> })
+    for (const x of drafts.data ?? []) if (x.revision_id === rev.id && x.path === tab.path && x.id !== composer?.id) insets.push({ id: 'd' + x.id, side: x.end_side, line: x.end_line, el: <DraftCard draft={x} rev={rev} /> })
+    if (composer) insets.push({ id: 'composer' + composer.n, ...composer.end, el: <Composer rev={rev} target={{ path: composer.path, start: composer.start, end: composer.end }} onCreated={id => setComposer(c => c && { ...c, id })} onClose={() => { setComposer(null); view.current?.focus() }} /> })
+  }
+  const node = (id: string) => { let n = nodes.current.get(id); if (!n) { n = document.createElement('div'); n.className = 'inset'; nodes.current.set(id, n) } return n }
+  useEffect(() => {
+    const v = view.current; if (!v) return
+    const active = document.activeElement as HTMLElement | null, inside = active?.closest('.inset')
+    v.setInsets(insets.map(i => ({ id: i.id, side: i.side, line: i.line, node: node(i.id) })))
+    if (inside) active!.focus()
+    if (focus.current) { node(focus.current).querySelector('textarea')?.focus({ preventScroll: true }); focus.current = null }
+  }, [made, insets.map(i => i.id).join()])
+  useEffect(() => { view.current?.highlight(composer) }, [made, composer])
+  useEffect(() => {
+    const draft = () => { const s = view.current?.selection(); if (s) compose(s.start, s.end) }
+    addEventListener('rw-draft', draft); return () => removeEventListener('rw-draft', draft)
+  })
+  const hidden = prefs.layout === 'file' && f?.status !== 'deleted' ? insets.filter(i => i.side === 'old').length : 0
+
   return <section className="pane-frame" aria-label={`Changes in ${tab.path}`}>
-    <div className="toolbar"><span className="path mono" title={tab.path}>{f?.status === 'renamed' && <span className="hint">{f.old_path} → </span>}{tab.path}</span><span className="grow" />
+    <div className="toolbar"><span className="path mono" title={tab.path}>{f?.status === 'renamed' && <span className="hint">{f.old_path} → </span>}<bdi>{tab.path}</bdi></span>{tab.commit && <span className="tag">Commit {short(tab.commit)}</span>}<span className="grow" />
+      {!tab.commit && <label className="check"><input type="checkbox" checked={p.viewed} onChange={e => p.setViewed(e.target.checked)} /> Viewed</label>}
       <label className="check"><input type="checkbox" checked={loose} onChange={e => setLoose(e.target.checked)} /> Ignore whitespace</label>
       <div className="segmented" role="radiogroup" aria-label="Layout">{LAYOUTS.map(([k, name]) => <button key={k} role="radio" aria-checked={prefs.layout === k} onClick={() => save({ layout: k })}>{name}</button>)}</div>
-      {f && f.status !== 'deleted' && <button onClick={() => openFile(tab.path)}>Open file</button>}</div>
+      {f && !tab.commit && f.status !== 'deleted' && <button onClick={() => p.openFile(tab.path)}>Open file</button>}</div>
     {diff.error && <Failure error={diff.error} retry={() => diff.refetch()} />}
     {diff.isPending && <Busy>Loading the diff…</Busy>}
     {(d?.unavailable ?? broken) && <p className="notice">{d?.unavailable ?? broken}</p>}
-    {d?.no_inline && <p className="notice">{d.no_inline} You can still write a general draft.</p>}
+    {d?.no_inline && <p className="notice">{d.no_inline}{!tab.commit && <> Comments on lines are off for this file. <button onClick={p.writeGeneral}>Write a general draft</button></>}</p>}
+    {refused && !d?.no_inline && <p className="notice" role="alert">{refused} <button onClick={p.writeGeneral}>Write a general draft</button> <button onClick={() => setRefused(null)}>Dismiss</button></p>}
+    {!!hidden && <p className="notice">{hidden} {hidden === 1 ? 'comment is' : 'comments are'} on removed lines, which this layout does not show.</p>}
+    {f && !d?.unavailable && d!.rows.every(r => r[0] === 'ctx') && <p className="notice">{loose ? 'Only whitespace changed.' : f.status === 'renamed' ? 'Renamed without other changes.' : 'No lines changed.'}</p>}
     <div ref={host} className="editor" />
+    {insets.map(i => createPortal(i.el, node(i.id), i.id))}
   </section>
 }
 
-export function FilePane({ rev, tab, prefs, onTop }: { rev: Revision; tab: Tab; prefs: Preferences; onTop: (line: number) => void }) {
-  const host = useRef<HTMLDivElement>(null), top = useRef(tab.top)
-  const file = useQuery({ queryKey: ['file', rev.id, tab.path], queryFn: () => get<{ text: string; unavailable?: string }>(`/revisions/${rev.id}/file` + query({ path: tab.path })) })
-  useEditorTheme(prefs.theme)
-  useEffect(() => {
-    if (!file.data || file.data.unavailable || !host.current) return
-    const text = file.data.text, count = text.split('\n').length - (text.endsWith('\n') || !text ? 1 : 0)
-    const v = createDiffView(host.current, { oldText: text, newText: text, rows: Array.from({ length: count }, (_, i): Row => ['ctx', i + 1, i + 1]), language: languageOf(tab.path), layout: 'file', fontSize: prefs.font_size, label: tab.path })
-    v.setTop(top.current)
-    return () => { top.current = v.top(); onTop(top.current); v.dispose() }
-  }, [file.data, prefs.font_size, tab.path])
+export function FilePane(p: Common) {
+  const { rev, tab, prefs } = p, file = useQuery({ queryKey: ['file', rev.id, tab.path], queryFn: () => get<{ text: string; unavailable?: string }>(`/revisions/${rev.id}/file` + query({ path: tab.path })) })
+  const text = file.data?.text, rows = useRef<{ text: string; rows: Row[] } | null>(null)
+  if (text !== undefined && rows.current?.text !== text) rows.current = { text, rows: Array.from({ length: text.split('\n').length - (text.endsWith('\n') || !text ? 1 : 0) }, (_, i): Row => ['ctx', i + 1, i + 1]) }
+  const { host, broken } = useView(p, text !== undefined ? { oldText: text, newText: text, rows: rows.current!.rows, language: languageOf(tab.path), layout: 'file', fontSize: prefs.font_size, label: tab.path } : null)
   return <section className="pane-frame" aria-label={tab.path}>
-    <div className="toolbar"><span className="path mono">{tab.path}</span><span className="hint">at this revision</span></div>
-    {file.error && <Failure error={file.error} retry={() => file.refetch()} />}{file.isPending && <Busy>Loading the file…</Busy>}{file.data?.unavailable && <p className="notice">{file.data.unavailable}</p>}
+    <div className="toolbar"><span className="path mono"><bdi>{tab.path}</bdi></span><span className="hint">Whole file at this version</span></div>
+    {file.error && <Failure error={file.error} retry={() => file.refetch()} />}{file.isPending && <Busy>Loading the file…</Busy>}{(file.data?.unavailable ?? broken) && <p className="notice">{file.data?.unavailable ?? broken}</p>}
     <div ref={host} className="editor" />
   </section>
 }

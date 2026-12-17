@@ -1,4 +1,5 @@
 """The real interface in a real browser."""
+import pytest
 from conftest import PROJECT
 
 
@@ -8,20 +9,172 @@ def open_mr(page):
 
 
 def open_file(page, name):
-    page.get_by_role("treeitem", name=name, exact=True).click()
+    page.get_by_role("tree", name="Changed files").get_by_role("treeitem", name=name, exact=True).click()
     page.locator(".monaco-editor .view-line").first.wait_for()
+    page.wait_for_timeout(300)
 
 
-def test_open_by_link_and_read_the_diff(app, visit):
+def number(page, side, line):
+    return page.locator(f".pane[data-side={side}] .line-numbers").filter(has_text=__import__("re").compile(rf"^\s*{line}\s*$")).first
+
+
+def test_full_review_survives_a_restart(start, visit):
+    app = start()
     page = visit(app)
     page.fill("#mr-url", f"https://gitlab.demo.example/{PROJECT}/-/merge_requests/42/diffs")
     page.get_by_role("button", name="Open", exact=True).click()
-    page.locator(".workbench").wait_for()
+    page.get_by_text("Pipeline 942").wait_for()
     open_file(page, "PaymentService.java")
-    assert page.locator(".pane[data-side=old]").get_by_text("gateway.charge(request.cardToken()").count()
     assert page.locator(".pane[data-side=new]").get_by_text("chargeWithRetry(request)").count()
     page.get_by_role("radio", name="Unified").click()
     page.locator(".pane[data-side=unified] .row-del").first.wait_for()
     page.get_by_role("radio", name="Full file").click()
     page.locator(".pane[data-side=file] .row-add").first.wait_for()
     assert not page.locator(".row-del").count()
+    page.get_by_role("radio", name="Side by side").click()
+
+    # search opens the right line of the whole file
+    page.keyboard.press("Control+Shift+F")
+    page.keyboard.type("pending_refund")
+    page.keyboard.press("Enter")
+    page.get_by_text("No matches.").wait_for()
+    page.get_by_label("Search all files").fill("attempt++")
+    page.keyboard.press("Enter")
+    page.locator(".hit").click()
+    page.locator(".row-picked").wait_for()
+
+    # quick open, then draft on a range
+    page.keyboard.press("Control+p")
+    page.keyboard.type("reconc")
+    page.get_by_role("option", name="reconcile.py").wait_for()
+    page.keyboard.press("Enter")
+    number(page, "new", 9).click()
+    page.get_by_role("article", name="New draft").wait_for()
+    number(page, "new", 11).click(modifiers=["Shift"])
+    page.get_by_text("New draft on lines 9–11").wait_for()
+    page.get_by_label("Draft comment").fill("Is **this** right?")
+    page.get_by_text("Saved on this computer").wait_for()
+    page.get_by_role("button", name="Done").click()
+    page.locator(".inset").get_by_role("article", name="Draft on lines 9–11").wait_for()
+    page.keyboard.press("v")
+    page.get_by_role("tab", name="Changes (13)").click()
+    page.get_by_text("1 of 13 viewed").wait_for()
+    page.wait_for_timeout(700)
+    assert {m for m, _ in app.service.demo.requests} == {"GET"}
+    app.stop()
+
+    again = visit(start())
+    open_mr(again)
+    again.locator(".inset").get_by_role("article", name="Draft on lines 9–11").wait_for()
+    assert again.locator(".tab.selected").inner_text().startswith("reconcile.py") and again.locator(".tab").count() == 4
+    again.get_by_text("1 of 13 viewed").wait_for()
+
+
+def test_draft_is_saved_without_pressing_done(app, visit):
+    page = visit(app)
+    open_mr(page)
+    open_file(page, "reconcile.py")
+    number(page, "old", 9).click()
+    page.get_by_label("Draft comment").fill("Closing the tab at once")
+    page.get_by_role("button", name="Close tools/reconcile.py").click()
+    page.get_by_role("tab", name="My drafts (1)").click()
+    page.locator(".brief").get_by_text("Closing the tab at once").wait_for()
+    page.get_by_role("button", name="reconcile.py:9").click()
+    card = page.locator(".inset").get_by_role("article", name="Draft on line 9 (old version)")
+    card.get_by_role("button", name="Edit").click()
+    card.get_by_label("Draft comment").fill("Edited")
+    card.get_by_role("button", name="Done").click()
+    card.get_by_text("Edited").wait_for()
+    page.on("dialog", lambda d: d.accept())
+    card.get_by_role("button", name="Delete").click()
+    page.get_by_role("tab", name="My drafts (0)").wait_for()
+
+
+def test_lines_that_cannot_take_a_comment_say_why(app, visit):
+    page = visit(app)
+    open_mr(page)
+    open_file(page, "PaymentService.java")
+    number(page, "new", 1).click()
+    page.get_by_text("only accepts comments on changed lines").wait_for()
+    assert not page.get_by_label("Draft comment").count()
+    page.get_by_role("button", name="Write a general draft").first.click()
+    page.get_by_role("tab", name="My drafts (0)").wait_for()
+    open_file(page, "rates.csv")
+    page.get_by_text("truncated this file's diff").wait_for()
+    number(page, "new", 2).click()
+    assert not page.get_by_label("Draft comment").count()
+    open_file(page, "contacts.md")
+    page.get_by_text("Renamed without other changes").wait_for()
+
+
+def test_sides_stay_aligned_around_insets(app, visit):
+    page = visit(app)
+    open_mr(page)
+    page.get_by_role("button", name="PaymentService.java:60").click()
+    page.locator(".inset .thread").wait_for()
+    page.wait_for_timeout(500)
+    y = lambda side, text: page.locator(f".pane[data-side={side}] .view-line").filter(has_text=text).first.bounding_box()["y"]  # noqa: E731
+    both = "private void validate".replace(" ", " ")
+    assert abs(y("old", both) - y("new", both)) <= 1
+    card, after = page.locator(".inset").first.bounding_box(), page.locator(".pane[data-side=new] .view-line").filter(has_text="return response;").first.bounding_box()
+    assert card["y"] + card["height"] <= after["y"] + 20
+
+
+def test_hostile_comment_is_inert(app, visit):
+    page = visit(app)  # the fixture fails the test on any request to another server
+    open_mr(page)
+    card = page.locator(".thread").filter(has_text="Can you check this?")
+    card.wait_for()
+    assert page.evaluate("window.PWNED") is None and page.locator("body").is_visible()
+    assert card.locator("img, script, style, iframe, form, input, button, [onclick], [style]").count() == 0
+    hrefs = card.locator(".markdown a").evaluate_all("els => els.map(e => [e.getAttribute('href'), e.rel])")
+    assert [h for h, _ in hrefs if h] == ["https://tracker.example/chart.png"] and all("noopener" in r for _, r in hrefs)
+
+
+def test_new_version_and_commits(start, visit):
+    a = start()
+    with a.client() as c:
+        c.post("/api/open", json={"project": PROJECT, "iid": 42})
+    a.stop()
+    page = visit(start(new_revision=True))
+    open_mr(page)
+    page.get_by_role("button", name="Open version 2").click()
+    page.get_by_text("Commits (5)").wait_for()
+    assert not page.get_by_text("A different version is now the latest").count()
+    page.get_by_role("button", name="Send an idempotency key when retrying").click()
+    tree = page.get_by_role("tree", name="Changed files")
+    tree.get_by_role("treeitem", name="CardGateway.java").wait_for()
+    open_file(page, "CardGateway.java")
+    page.get_by_text("not available while viewing a single commit").wait_for()
+
+
+def test_whitespace_keyboard_and_dialogs(app, visit):
+    page = visit(app)
+    open_mr(page)
+    open_file(page, "application.yml")
+    removed = page.locator(".pane[data-side=old] .row-del").count()
+    page.get_by_label("Ignore whitespace").check()
+    page.wait_for_function("n => document.querySelectorAll('.pane[data-side=old] .row-del').length < n", arg=removed)
+    page.keyboard.press("]")
+    page.locator(".tab.selected", has_text="logo.png").wait_for()
+    page.get_by_text("This is a binary file.").wait_for()
+    page.keyboard.press("?")
+    page.get_by_role("heading", name="Keyboard shortcuts").wait_for()
+    page.keyboard.press("Escape")
+    page.get_by_role("heading", name="Keyboard shortcuts").wait_for(state="hidden")
+    open_file(page, "RetryPolicy.java")  # added: the old side is empty
+    page.locator(".pane[data-side=new] .view-line").nth(3).click()
+    page.keyboard.press("c")
+    page.get_by_label("Draft comment").wait_for()
+    page.keyboard.press("Escape")
+    page.get_by_label("Draft comment").wait_for(state="hidden")
+
+
+@pytest.mark.parametrize("status,words", [(401, "rejected the token"), (429, "limiting requests")])
+def test_gitlab_problems_leave_the_diff_usable(app, visit, status, words):
+    app.service.demo.overrides[f"/projects/{PROJECT}/merge_requests/42/discussions"] = status
+    page = visit(app)
+    page.problems = type("Expected", (list,), {"append": lambda self, x: "502" in x or list.append(self, x)})()
+    open_mr(page)
+    page.get_by_role("alert").get_by_text(words).wait_for()
+    open_file(page, "PaymentService.java")

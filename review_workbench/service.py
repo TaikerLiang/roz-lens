@@ -162,7 +162,7 @@ class Service:
             newest = d.execute("SELECT id FROM revision WHERE instance=? AND project=? AND iid=? AND base_sha=? AND start_sha=? AND head_sha=?", ids).fetchone()[0]
             d.execute("INSERT OR IGNORE INTO session VALUES(?,?,?,?)", (self.instance, project, iid, newest))
             current = d.execute("SELECT revision_id FROM session WHERE instance=? AND project=? AND iid=?", ids[:3]).fetchone()[0]
-            d.execute("INSERT INTO setting VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (f"latest:{project}!{iid}", json.dumps(newest)))
+            d.execute("INSERT INTO setting VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (f"latest:{self.instance}/{project}!{iid}", json.dumps(newest)))
         return dict(revision=current, latest=newest)
 
     def use_revision(self, rev_id):
@@ -190,7 +190,7 @@ class Service:
                                   FROM revision r WHERE instance=? AND project=? AND iid=? ORDER BY r.id""", r["instance"], r["project"], r["iid"])
         files = changed_files(r["repo"], r["base_sha"], r["head_sha"])
         return dict(id=r["id"], project=r["project"], mr=snap, base_sha=r["base_sha"], start_sha=r["start_sha"], head_sha=r["head_sha"], version=r["version"],
-                    latest=self.setting(f"latest:{r['project']}!{r['iid']}"), revisions=all_revs, files=files, listed_by_gitlab=len(diffs),
+                    latest=self.setting(f"latest:{r['instance']}/{r['project']}!{r['iid']}"), revisions=all_revs, files=files, listed_by_gitlab=len(diffs),
                     commits=commit_list(r["repo"], r["base_sha"], r["head_sha"]), viewed=[v["path"] for v in self.db.all("SELECT path FROM viewed WHERE revision_id=?", rev_id)],
                     tabs=self.setting(f"tabs:{rev_id}"))
 

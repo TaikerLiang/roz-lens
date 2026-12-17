@@ -14,6 +14,12 @@ function build<T extends { path: string }>(items: T[]) {
 }
 const byName = (a: { name: string }, b: { name: string }) => a.name.localeCompare(b.name)
 
+/** The order in which the tree lists files: folders first at every level. */
+export function inTreeOrder<T extends { path: string }>(items: T[]): T[] {
+  const walk = (d: Dir<T>): T[] => [...[...d.dirs.values()].sort(byName).flatMap(walk), ...d.files.sort(byName).map(f => f.item)]
+  return walk(build(items))
+}
+
 /** Files grouped by folder. Folders holding only one folder are joined into a single row. */
 export function Tree<T extends { path: string }>({ items, label, startOpen, selected, onOpen, extra }: { items: T[]; label: string; startOpen: boolean; selected?: string; onOpen: (item: T) => void; extra?: (item: T) => ReactNode }) {
   const root = useMemo(() => build(items), [items])

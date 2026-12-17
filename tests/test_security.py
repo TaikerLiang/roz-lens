@@ -1,0 +1,158 @@
+"""The local API trusts nothing but a session started with the code from the terminal."""
+import re
+from pathlib import Path
+
+import httpx
+import pytest
+from conftest import PROJECT
+
+from review_workbench import credentials
+from review_workbench.demo import TOKEN
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def test_forged_requests(app, api):
+    get = lambda **h: httpx.get(app.url + "/api/recent", cookies=dict(api.cookies), headers=h).status_code  # noqa: E731
+    put = lambda **h: httpx.delete(app.url + "/api/drafts/999", cookies=dict(api.cookies), headers={k: v for k, v in h.items() if v}).status_code  # noqa: E731
+    token = api.headers["X-CSRF-Token"]
+    assert get() == 200 and put(Origin=app.url, **{"X-CSRF-Token": token}) == 404
+    assert get(Host="evil.example") == get(Host=f"localhost:{app.port}") == get(Origin="http://evil.example") == get(Origin="null") == get(**{"Sec-Fetch-Site": "cross-site"}) == 403
+    assert put(Origin=None, **{"X-CSRF-Token": token}) == put(Origin="http://evil.example", **{"X-CSRF-Token": token}) == put(Origin=app.url) == put(Origin=app.url, **{"X-CSRF-Token": "x"}) == 403
+    assert httpx.get(app.url + "/api/recent").status_code == 401
+    assert httpx.get(app.url + "/", headers={"Host": "evil.example"}).status_code == 403
+
+
+def test_every_route_needs_a_session(app):
+    routes = [(m, re.sub(r"\{.*?\}", "1", r.path)) for r in app.app.routes if hasattr(r, "methods") for m in r.methods if r.path != "/api/session"]
+    assert len(routes) > 25
+    for method, path in routes:
+        assert httpx.request(method, app.url + path, headers={"Origin": app.url}).status_code == 401, (method, path)
+
+
+def test_access_code(app):
+    first = app.codes[-1]
+    post = lambda code: httpx.post(app.url + "/api/session", json={"code": code}, headers={"Origin": app.url})  # noqa: E731
+    assert httpx.post(app.url + "/api/session", json={"code": first}).status_code == 403  # no Origin
+    r = post(f"{first[:4]}-{first[4:]}".lower())
+    assert r.status_code == 200 and "HttpOnly" in r.headers["set-cookie"] and "strict" in r.headers["set-cookie"].lower()
+    assert post(first).status_code == 403  # works once
+    current = app.codes[-1]
+    for _ in range(4):
+        post("wrong")
+    assert app.codes[-1] != current and post(current).status_code == 403  # guessing replaces the code
+
+
+def test_limits_and_headers(app, api):
+    assert api.post("/api/open", content=b"x" * (1 << 20 | 1)).status_code == 413
+    assert api.post("/api/open", content=iter([b"{}"])).status_code == 413  # no declared length
+    assert api.post("/api/revisions/1/drafts", json={"body": "  "}).status_code == 422
+    h = api.get("/").headers
+    assert "default-src 'none'" in h["content-security-policy"] and "http" not in h["content-security-policy"] and h["x-content-type-options"] == "nosniff"
+    for path in ("/../pyproject.toml", "/%2e%2e/pyproject.toml", "/..%2fpyproject.toml", "/docs", "/openapi.json"):
+        assert api.get(path).status_code == 404
+
+
+def test_errors_reveal_nothing(app, api, monkeypatch):
+    monkeypatch.setattr(app.service, "recent", lambda: 1 / 0)
+    r = api.get("/api/recent")
+    assert r.status_code == 500 and r.json() == {"error": "internal", "message": "Something went wrong in Review Workbench."}
+
+
+def test_token_never_leaves_memory(app, api, rev, tmp_path, capfd):
+    for path in ("/api/status", "/api/recent", f"/api/revisions/{rev}", f"/api/revisions/{rev}/discussions", "/api/preferences"):
+        assert TOKEN not in api.get(path).text
+    app.service.demo.overrides[f"/projects/{PROJECT}/merge_requests/42/discussions"] = 401
+    assert TOKEN not in api.get(f"/api/revisions/{rev}/discussions").text
+    assert TOKEN not in repr(app.service.client()) + "".join(capfd.readouterr())
+    leaks = [p for p in (tmp_path / "home").rglob("*") if p.is_file() and TOKEN.encode() in p.read_bytes()]
+    assert leaks == []
+    home = tmp_path / "home/demo"
+    assert home.stat().st_mode & 0o77 == 0 and (home / "review.db").stat().st_mode & 0o77 == 0
+
+
+class Keyring:
+    def __init__(self, broken=False):
+        self.kept, self.broken = {}, broken
+
+    def set_password(self, s, u, p):
+        if self.broken:
+            raise RuntimeError("locked")
+        self.kept[s, u] = p
+
+    def get_password(self, s, u):
+        return self.kept.get((s, u))
+
+    def delete_password(self, s, u):
+        del self.kept[s, u]
+
+
+def test_token_store():
+    ring = Keyring()
+    s = credentials.TokenStore(ring)
+    assert s.set("i", "tok", remember=False) is False and not ring.kept and s.get("i") == "tok"
+    assert s.set("i", "tok", remember=True) is True and credentials.TokenStore(ring).get("i") == "tok"
+    s.clear("i")
+    assert not ring.kept and s.get("i") is None
+    for store in (credentials.TokenStore(None), credentials.TokenStore(Keyring(broken=True))):
+        assert store.set("i", "tok", remember=True) is False and store.get("i") == "tok"  # memory only, and it says so
+
+
+def test_only_named_secure_stores(monkeypatch):
+    monkeypatch.setattr(credentials.importlib, "import_module", lambda name: (_ for _ in ()).throw(ImportError))
+    assert credentials.secure_backend() is None
+    assert {m for m, _ in credentials.SECURE} == {"keyring.backends.macOS", "keyring.backends.SecretService", "keyring.backends.kwallet"}
+
+
+def test_setup_with_a_real_style_server(tmp_path, app):
+    """The non-demo path: address, token check, then repositories, with a fake credential store."""
+    from review_workbench.db import Database
+    from review_workbench.git import GitStore
+    from review_workbench.service import AppError, Service
+    ring, demo = Keyring(), app.service.demo
+    s = Service(Database(tmp_path / "x.db"), GitStore(tmp_path / "g"), credentials.TokenStore(ring))
+    with pytest.raises(AppError, match="Set the GitLab address first"):
+        s.set_token("t" * 20, True)
+    s.configure(demo.url, "gitlab.demo.example")
+    demo.overrides["/personal_access_tokens/self"] = {"scopes": ["api"]}
+    with pytest.raises(Exception, match="token_not_read_only"):
+        s.set_token(TOKEN, True)
+    assert not ring.kept and not s.status()["token"]
+    del demo.overrides["/personal_access_tokens/self"]
+    assert s.set_token(TOKEN, True) == {"saved": True} and s.add_repository(PROJECT)[0]["project"] == PROJECT
+    assert TOKEN.encode() not in (tmp_path / "x.db").read_bytes()
+    s.configure(demo.url, "other.example")
+    with pytest.raises(AppError, match="different host"):
+        s.open_mr(PROJECT, 42)
+
+
+# --- what M1a must not contain -----------------------------------------------------------------------------------------
+def source(*patterns):
+    return {p.relative_to(ROOT): p.read_text() for x in patterns for p in ROOT.glob(x)}
+
+
+def test_no_gitlab_write_code(app):
+    code = source("review_workbench/*.py")
+    client = code[Path("review_workbench/gitlab.py")]
+    assert re.findall(r'method="(\w+)"', client) == ["GET"] and "data=" not in client
+    users = {str(p) for p, t in code.items() if re.search(r"\burllib\.request\b|\bhttp\.client\b|\bimport (requests|httpx|socket)\b", t)}
+    assert users == {"review_workbench/gitlab.py", "review_workbench/__main__.py"}  # __main__ only binds the local port
+    assert {str(p) for p, t in code.items() if "subprocess" in t} == {"review_workbench/git.py", "review_workbench/demo.py"}
+    assert "shell=True" not in "".join(code.values()) and not re.search(r"['\"](push|send-pack|receive-pack)\b", code[Path("review_workbench/git.py")])
+    paths = " ".join(r.path for r in app.app.routes)
+    assert not re.search(r"submit|publish|repl(y|ies)|resolve|approv|merge(/| |$)|proxy|exec|\bai\b|lsp", paths)
+
+
+def test_no_ai_lsp_or_remote_assets():
+    code = source("review_workbench/*.py", "frontend/src/*", "frontend/index.html", "pyproject.toml", "frontend/package.json")
+    for path, text in code.items():
+        assert not re.search(r"openai|anthropic|langchain|jdtls|pyright|language.server", text, re.I), path
+        urls = {u for u in re.findall(r"https?://[^\s'\"`)<>]+", text) if not re.match(r"http://127\.0\.0\.1|https://(host|gitlab\.example\.com|\w+\.demo\.example|tracker\.example)|http://tracker\.example", u)}
+        assert not urls, (path, urls)  # no registry, CDN or other address
+
+
+def test_lockfiles_work_with_any_mirror():
+    lock = (ROOT / "frontend/package-lock.json").read_text()
+    assert '"resolved"' not in lock and lock.count('"integrity"') > 50
+    req = (ROOT / "requirements.lock").read_text()
+    assert "://" not in req and req.count("--hash=sha256:") > 50
