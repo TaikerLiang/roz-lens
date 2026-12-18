@@ -26,8 +26,8 @@ MIGRATIONS = [
           CHECK((path IS NULL) = (position IS NULL)))""",
      "INSERT INTO draft SELECT * FROM draft_1", "DROP TABLE draft_1"],
     # What was sent to GitLab and how it ended. Never the text.
-    ["ALTER TABLE draft ADD COLUMN state TEXT NOT NULL DEFAULT 'local'",  # local | sending | unknown
-     "CREATE TABLE write_log(id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, action TEXT NOT NULL, target TEXT NOT NULL, result TEXT NOT NULL)"],
+    ["CREATE TABLE write_log(id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, action TEXT NOT NULL, target TEXT NOT NULL, result TEXT NOT NULL)"],
+    ["ALTER TABLE draft ADD COLUMN state TEXT NOT NULL DEFAULT 'local'"],  # local | sending | unknown
 ]
 
 
@@ -44,7 +44,11 @@ class Database:
             with self.write() as c:
                 if c.execute("PRAGMA user_version").fetchone()[0] == i:
                     for statement in MIGRATIONS[i]:
-                        c.execute(statement)
+                        try:
+                            c.execute(statement)
+                        except sqlite3.OperationalError as e:  # one release added draft.state inside step 3
+                            if "duplicate column name" not in str(e):
+                                raise
                     c.execute(f"PRAGMA user_version={i + 1}")
 
     @contextmanager

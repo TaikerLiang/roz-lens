@@ -325,3 +325,18 @@ def test_history_and_blame(api, rev):
     for path, status in (("nope", 404), ("src/main/resources/logo.png", 409)):
         assert api.get(f"/api/revisions/{rev}/blame", params={"path": path}).status_code == status
     assert api.get(f"/api/revisions/{rev}/history", params={"path": "nope"}).status_code == 404
+
+
+@pytest.mark.parametrize("had_state", [False, True])
+def test_database_from_before_draft_state_is_upgraded(tmp_path, monkeypatch, had_state):
+    """Regression: draft.state was first added inside an existing step, so databases already past it never got the column."""
+    from review_workbench import db
+    add = db.MIGRATIONS[3][0]
+    with monkeypatch.context() as m:
+        m.setattr(db, "MIGRATIONS", db.MIGRATIONS[:3])
+        old = db.Database(tmp_path / "review.db")
+        if had_state:
+            with old.write() as c:
+                c.execute(add)
+    new = db.Database(tmp_path / "review.db")
+    assert new.one("PRAGMA user_version")["user_version"] == 4 and new.all("SELECT state FROM draft") == []
