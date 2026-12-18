@@ -154,8 +154,9 @@ def test_gitlab_writes_are_a_fixed_list(app):
     assert client.split("class WriteClient")[0].count("self._send(url)") == 1 and "self._write" not in client.split("class WriteClient")[0]  # the read client can only GET
     assert [p for p, t in code.items() if "client(write=True)" in t or "WriteClient)(" in t] == [Path("review_workbench/service.py")] and service.count("client(write=True)") == 1
     users = {str(p) for p, t in code.items() if re.search(r"\burllib\.request\b|\bhttp\.client\b|\bimport (requests|httpx|socket)\b", t)}
-    assert users == {"review_workbench/gitlab.py", "review_workbench/__main__.py"}  # __main__ only binds the local port
-    assert {str(p) for p, t in code.items() if "subprocess" in t} == {"review_workbench/git.py", "review_workbench/demo.py"}
+    # __main__ only binds the local port; sandbox only opens a local port to prove that a sandboxed program cannot reach it
+    assert users == {"review_workbench/gitlab.py", "review_workbench/__main__.py", "review_workbench/sandbox.py"}
+    assert {str(p) for p, t in code.items() if "subprocess" in t} == {"review_workbench/git.py", "review_workbench/demo.py", "review_workbench/sandbox.py"}
     assert "shell=True" not in "".join(code.values()) and not re.search(r"['\"](push|send-pack|receive-pack)\b", code[Path("review_workbench/git.py")])
     routes = {(m, r.path) for r in app.app.routes if hasattr(r, "methods") for m in r.methods}
     assert {x for x in routes if re.search(r"send|repl|resolve|discussions/.+/notes|publish|submit|approv|merge(/|$)|proxy|exec|\bai\b|lsp", x[1])} == WRITES
@@ -169,10 +170,17 @@ def test_reads_never_write(app, api, rev):
     assert {m for m, _ in app.service.demo.requests} == {"GET"}
 
 
-def test_no_ai_lsp_or_remote_assets():
+def test_no_ai_or_remote_assets_and_language_servers_only_in_the_sandbox(app, api):
     code = source("review_workbench/*.py", "frontend/src/*", "frontend/index.html", "pyproject.toml", "frontend/package.json")
+    py = {p.name: t for p, t in code.items() if p.suffix == ".py"}
+    # A language server is started in one place, through the sandbox, and only after the sandbox has proved itself on this computer.
+    assert [n for n, t in py.items() if "sandbox.spawn(" in t] == ["navigation.py"] and py["navigation.py"].count("sandbox.spawn(") == 1
+    assert "sandbox.self_test(" in py["navigation.py"] and "self.tools = {}" in py["navigation.py"].split("if self.reason:")[1][:40]
+    assert [n for n, t in py.items() if re.search(r"\bPopen\(", t)] == ["git.py", "sandbox.py"] and "sandbox-exec" in py["sandbox.py"] and "--unshare-all" in py["sandbox.py"]
+    assert app.service.navigator is None and api.get("/api/navigation").json()["enabled"] is False  # off unless asked for
+    assert api.get("/api/revisions/1/navigate/definition", params={"path": "tools/reconcile.py", "line": 1, "column": 1}).status_code in (404, 409)
     for path, text in code.items():
-        assert not re.search(r"openai|anthropic|langchain|jdtls|pyright|language.server", text, re.I), path
+        assert not re.search(r"openai|anthropic|langchain", text, re.I), path
         urls = {u for u in re.findall(r"https?://[^\s'\"`)<>]+", text) if not re.match(r"http://127\.0\.0\.1|https://(host|gitlab\.example\.com|\w+\.demo\.example|tracker\.example)|http://tracker\.example", u)}
         assert not urls, (path, urls)  # no registry, CDN or other address
 

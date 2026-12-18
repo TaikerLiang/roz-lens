@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 from functools import lru_cache
 from urllib.parse import unquote, urlsplit
 
-from . import git
+from . import git, navigation
 from .diffmap import FileDiff, Unverified
 from .gitlab import PROJECT, GitLabError, ReadClient, WriteClient, check_origin, check_ssh_url
 
@@ -33,8 +33,8 @@ commit_list = lru_cache(64)(git.commits)
 
 
 class Service:
-    def __init__(self, db, store, tokens, ca_file=None, demo=None):
-        self.db, self.store, self.tokens, self.ca_file, self.demo = db, store, tokens, ca_file, demo
+    def __init__(self, db, store, tokens, ca_file=None, demo=None, navigator=None):
+        self.db, self.store, self.tokens, self.ca_file, self.demo, self.navigator = db, store, tokens, ca_file, demo, navigator
         self._scopes, self._diffs, self._lock = {}, {}, threading.Lock()  # what GitLab confirmed about each token
         with db.write() as c:  # a comment that was being sent when the app stopped may or may not have arrived
             c.execute("UPDATE draft SET state='unknown' WHERE state='sending'")
@@ -321,6 +321,22 @@ class Service:
             raise AppError(409, "unavailable", shown["unavailable"])
         lines, found = git.blame(r["repo"], r["head_sha"], path)
         return dict(lines=lines, commits=found)
+
+    def navigation(self):
+        return self.navigator.status() if self.navigator else dict(enabled=False, reason="Code navigation is turned off.", languages=[])
+
+    def navigate(self, rev_id, op, path=None, line=None, column=None, query=None, language=None):
+        """One of a fixed list of questions about the code at this version, answered by a sandboxed language server."""
+        r = self._revision(rev_id)
+        if path is not None:
+            git.blob(r["repo"], r["head_sha"], path)
+            language = navigation.LANGUAGES.get(path[path.rfind("."):].lower() if "." in path else "")
+        if language not in self.navigation()["languages"]:
+            raise AppError(409, "navigation_unavailable", self.navigation()["reason"] or "Code navigation is not available for this kind of file.")
+        try:
+            return self.navigator.ask(r["repo"], r["head_sha"], language, op, path, line, column, query)
+        except navigation.Unavailable as e:
+            raise AppError(503, "navigation_failed", str(e)) from None
 
     def search(self, rev_id, query, regex, case, glob):
         r = self._revision(rev_id)

@@ -246,6 +246,22 @@ def create_app(service: Service, port: int, announce, static: Path | None = None
     def blame(rev: int, path: Path1):
         return s.blame(rev, path)
 
+    @app.get("/api/navigation")
+    def navigation():
+        return s.navigation()
+
+    @app.get("/api/revisions/{rev}/navigate/{op}")
+    def navigate(rev: int, op: Literal["definition", "references", "hover", "callers"], path: Path1, line: Annotated[int, Query(ge=1, le=10_000_000)], column: Annotated[int, Query(ge=1, le=100_000)]):
+        return s.navigate(rev, op, path, line, column)
+
+    @app.get("/api/revisions/{rev}/outline")
+    def outline(rev: int, path: Path1):
+        return s.navigate(rev, "outline", path)
+
+    @app.get("/api/revisions/{rev}/symbols")
+    def symbols(rev: int, q: Annotated[str, Query(min_length=1, max_length=200, pattern=r"^[^\n\x00]+$")], language: Literal["python", "java"]):
+        return s.navigate(rev, "symbols", query=q, language=language)
+
     @app.get("/api/revisions/{rev}/search")
     def search(rev: int, q: Annotated[str, Query(min_length=1, max_length=1000, pattern=r"^[^\n\x00]+$")], regex: bool = False, case: bool = False, glob: Annotated[str, Query(max_length=500, pattern=r"^[^\n\x00]*$")] = ""):
         return s.search(rev, q, regex, case, glob.strip())

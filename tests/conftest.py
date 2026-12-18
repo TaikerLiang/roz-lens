@@ -18,10 +18,17 @@ from review_workbench.api import create_app
 PROJECT = "acme/payments/checkout-service"
 
 
+# Language servers for the navigation tests. Java needs RW_JAVA_SERVER (an Eclipse JDT language server), RW_JAVA_RUNTIME and optionally RW_JDK.
+TOOLS = dict(node=shutil.which("node"), python_server=STATIC.parent / "node_modules/pyright/langserver.index.js",
+             java_server=os.environ.get("RW_JAVA_SERVER"), java_runtime=os.environ.get("RW_JAVA_RUNTIME"), jdk=os.environ.get("RW_JDK"))
+
+
 class App:
     """The real application on a real port, against the synthetic GitLab."""
 
     def __init__(self, home, **options):
+        if options.get("navigation") is True:
+            options["navigation"] = TOOLS
         self.service, self.codes = build(Path(home), demo=True, **options), []
         self.sock = socket.socket()
         self.sock.bind(("127.0.0.1", 0))
@@ -41,6 +48,8 @@ class App:
             yield c
 
     def stop(self):
+        if self.service.navigator:
+            self.service.navigator.close()
         if not self.thread.is_alive():
             return
         self.server.should_exit = True

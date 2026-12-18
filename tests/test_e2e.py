@@ -397,3 +397,71 @@ def test_compare_versions_blame_and_history(start, visit):
     page.get_by_role("button", name="Checkout service").click()
     page.locator(".toolbar .tag", has_text="Commit ").wait_for()
     page.locator(".pane[data-side=new] .row-add").first.wait_for()
+
+
+def word(page, line_text, text, side="new"):
+    """A piece of code on screen: the text inside the line that contains line_text."""
+    line = page.locator(f".pane[data-side={side}] .view-line").filter(has_text=line_text).first
+    return line.locator("span > span").filter(has_text=text).last
+
+
+def cursor(page, line_text, right, side="new"):
+    """Puts the text cursor on a line, that many characters after its first one."""
+    page.locator(f".pane[data-side={side}] .view-line").filter(has_text=line_text).first.click(position={"x": 20, "y": 8})  # a line is wider than the pane
+    page.keyboard.press("Home")
+    for _ in range(right):
+        page.keyboard.press("ArrowRight")
+
+
+def test_code_navigation(start, visit, tmp_path):
+    import os
+    from pathlib import Path
+
+    from conftest import TOOLS
+
+    from review_workbench import sandbox
+    if sandbox.self_test(Path(os.path.realpath(tmp_path)) / "check") or not (TOOLS["node"] and Path(TOOLS["python_server"]).is_file()):
+        pytest.skip("needs a working sandbox, node and the Python language server from npm")
+    app = start(navigation=True)
+    page = visit(app)
+    open_mr(page)
+    open_file(page, "reconcile.py")
+    cursor(page, "return totals", 9)
+    page.keyboard.press("F12")  # one definition: go straight to it
+    page.locator(".tab.selected", has_text="reconcile.py file").wait_for()
+    page.locator(".pane[data-side=file] .row-picked").wait_for()
+    assert page.locator(".pane[data-side=file] .view-line").filter(has_text="totals = defaultdict(Decimal)").count() == 1
+    cursor(page, "for row in rows", 5, side="file")
+    page.keyboard.press("Shift+F12")
+    found = page.get_by_role("region", name="References")
+    found.get_by_text("4 in this project").wait_for()
+    found.get_by_role("button").filter(has_text="reconcile.py:11").click()
+    found.get_by_role("button", name="Close").click()
+    word(page, "from decimal import Decimal", "Decimal", side="file").click(modifiers=["ControlOrMeta"])  # a library: said, not guessed
+    page.get_by_role("region", name="Definition").get_by_text("1 is outside this project").wait_for()
+    word(page, "def differences", "differences", side="file").hover()
+    page.locator(".monaco-hover").get_by_text("differences").first.wait_for()
+    page.get_by_role("button", name="Outline").click()
+    outline = page.get_by_role("region", name="Outline")
+    outline.get_by_role("button").filter(has_text="report").click()
+    assert outline.get_by_role("button").count() == 3
+    page.keyboard.press("ControlOrMeta+Shift+f")
+    page.get_by_label("Search for").select_option(label="Python symbols")
+    page.get_by_label("Symbol name").fill("load")
+    page.keyboard.press("Enter")
+    page.get_by_role("button").filter(has_text="load_settlements").click()
+    page.get_by_role("button", name="Keyboard shortcuts").click()
+    page.get_by_text("Go to definition").wait_for()
+
+
+def test_navigation_is_not_offered_when_off(app, visit):
+    page = visit(app)
+    open_mr(page)
+    page.keyboard.press("ControlOrMeta+p")
+    page.keyboard.type("reconc")
+    page.keyboard.press("Control+Enter")
+    page.get_by_role("button", name="Blame").wait_for()
+    assert not page.get_by_role("button", name="Outline").count()
+    page.keyboard.press("ControlOrMeta+Shift+f")
+    page.get_by_label("Search all files").wait_for()
+    assert not page.get_by_label("Search for").count()

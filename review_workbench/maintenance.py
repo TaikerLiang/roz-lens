@@ -67,6 +67,12 @@ def cleanup(db, store, older_than=None, apply=False):
         if apply and action == "delete":
             shutil.rmtree(path)
             Path(str(path) + ".lock").unlink(missing_ok=True)
+    copies = store.root.parent / "navigation"  # copies of commits made for code navigation; made again when needed
+    if copies.exists():
+        steps.append((copies, size(copies) / 1e6, "code navigation", "delete", "made again when needed"))
+        print(f"  delete  {steps[-1][1]:8.1f} MB  code navigation  (made again when needed)")
+        if apply:
+            shutil.rmtree(copies)
     freed = sum(s[1] for s in steps if s[3] == "delete")
     print(f"\n  {'Freed' if apply else 'Would free'} {freed:.1f} MB. Drafts, viewed marks and settings are never removed."
           + ("" if apply or not freed else "\n  Older versions of a merge request cannot always be downloaded again. Add --yes to delete."))

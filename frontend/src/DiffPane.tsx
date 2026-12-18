@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { get, query, type Commit, type Diff, type Layout, type Preferences, type Revision, type Row, type Side, type Tab } from './api'
+import { get, languageFor, query, type CodeSymbol, type Commit, type Diff, type Navigation, type Place, type Places, type Layout, type Preferences, type Revision, type Row, type Side, type Tab } from './api'
 import { createDiffView, languageOf, setTheme, type Anchor, type DiffOptions, type DiffView } from './diffAdapter'
 import { Composer, DraftCard, retarget, ThreadCard, useDrafts, useThreads, write, type At, type Target, type Writing } from './Review'
 import { Busy, Failure, partial, short, when } from './ui'
@@ -9,7 +9,36 @@ import { Busy, Failure, partial, short, when } from './ui'
 const darkMode = matchMedia('(prefers-color-scheme: dark)')
 const LAYOUTS: [Layout, string][] = [['split', 'Side by side'], ['unified', 'Unified'], ['file', 'Full file']]
 export interface Jump { path: string; at: At; n: number }
-interface Common { rev: Revision; tab: Tab; prefs: Preferences; jump: Jump | null; jumped: { current: number }; onTop: (tab: Tab, row: number) => void }
+interface Common { rev: Revision; tab: Tab; prefs: Preferences; jump: Jump | null; jumped: { current: number }; onTop: (tab: Tab, row: number) => void; navigation?: Navigation; goto: (p: { path: string; line: number }) => void }
+
+const TITLES = { definition: 'Definition', references: 'References', callers: 'Callers' }
+/** Questions to the language server about the new side of one file, and the list of answers. */
+function useNav({ rev, tab, navigation, goto }: Common, on = true) {
+  const [found, setFound] = useState<{ title: string; busy?: boolean; error?: unknown; places?: Place[]; outside?: number } | null>(null), asked = useRef(0), language = on ? languageFor(tab.path, navigation) : null
+  const nav = useMemo(() => {
+    if (!language) return undefined
+    const url = (op: string, line: number, column: number) => `/revisions/${rev.id}/navigate/${op}` + query({ path: tab.path, line: String(line), column: String(column) })
+    return {
+      hover: (line: number, column: number) => get<string>(url('hover', line, column)).catch(() => ''),
+      async ask(kind: keyof typeof TITLES, line: number, column: number) {
+        const mine = ++asked.current, title = TITLES[kind]
+        setFound({ title, busy: true })
+        try {
+          const r = await get<Places>(url(kind, line, column)); if (mine !== asked.current) return
+          if (kind === 'definition' && r.places.length === 1 && !r.outside) { setFound(null); goto(r.places[0]) } else setFound({ title, ...r })
+        } catch (error) { if (mine === asked.current) setFound({ title, error }) }
+      },
+    }
+  }, [language, rev.id, tab.path])
+  const panel = found && <div className="history" role="region" aria-label={found.title}>
+    <div className="inline"><b>{found.title}</b>{found.places && <span className="hint">{found.places.length} in this project</span>}<span className="grow" /><button onClick={() => { asked.current++; setFound(null) }}>Close</button></div>
+    {found.busy && <Busy>Asking the {language} language server. The first question takes longer.</Busy>}{!!found.error && <Failure error={found.error} />}
+    {found.places && !found.places.length && !found.outside && <p className="hint">Nothing found.</p>}
+    {!!found.outside && <p className="hint">{found.outside} {found.outside === 1 ? 'is' : 'are'} outside this project, in a library, and cannot be opened.</p>}
+    {!!found.places?.length && <ul className="cards">{found.places.map((p, i) => <li key={i}><button onClick={() => goto(p)}><b className="mono">{p.name ? `${p.name}: ` : ''}{p.text}</b><span className="hint">{p.path}:{p.line}</span></button></li>)}</ul>}
+  </div>
+  return { nav, panel, language }
+}
 
 /** Keeps one editor alive for the given content, restores its position and follows jumps. */
 function useView({ tab, prefs, jump, jumped, onTop }: Common, options: DiffOptions | null, onMissing?: () => boolean) {
@@ -20,10 +49,10 @@ function useView({ tab, prefs, jump, jumped, onTop }: Common, options: DiffOptio
     if (!options || !host.current) return
     let timer = 0, v: DiffView
     const note = () => { top.current = v.top(); onTop(tab, top.current) }
-    try { v = createDiffView(host.current, { ...options, canAnchor: a => !!latest.current?.canAnchor?.(a), onAnchor: (a, extend) => latest.current?.onAnchor?.(a, extend), onScroll: () => { clearTimeout(timer); timer = window.setTimeout(note, 400) } }) } catch (e) { setBroken((e as Error).message); return }
+    try { v = createDiffView(host.current, { ...options, nav: options.nav && { ask: (...a) => latest.current?.nav?.ask(...a), hover: async (...a) => await latest.current?.nav?.hover(...a) ?? '' }, canAnchor: a => !!latest.current?.canAnchor?.(a), onAnchor: (a, extend) => latest.current?.onAnchor?.(a, extend), onScroll: () => { clearTimeout(timer); timer = window.setTimeout(note, 400) } }) } catch (e) { setBroken((e as Error).message); return }
     setBroken(null); view.current = v; v.setTop(top.current); setMade(n => n + 1)
     return () => { clearTimeout(timer); note(); v.dispose(); view.current = null }
-  }, [options?.oldText, options?.newText, options?.rows, options?.layout, options?.fontSize, options?.gutter])
+  }, [options?.oldText, options?.newText, options?.rows, options?.layout, options?.fontSize, options?.gutter, !!options?.nav])
   useEffect(() => {
     if (!jump || !view.current || jumped.current >= jump.n) return       // each jump happens once, then the reader is free to move
     if (view.current.reveal(jump.at)) view.current.highlight({ start: jump.at, end: jump.at }); else if (onMissing?.()) return
@@ -53,7 +82,8 @@ export function DiffPane(p: Common & { save: (p: Partial<Preferences>) => void; 
     const all = [composer.start, composer.end, a].sort((x, y) => order(x) - order(y))
     compose(all[0], all[2], composer)
   }
-  const options: DiffOptions | null = d && !d.unavailable ? { oldText: d.old_text, newText: d.new_text, rows: d.rows, language: languageOf(tab.path), layout: prefs.layout, fontSize: prefs.font_size, label: tab.path, looseContext: loose, canAnchor: can, onAnchor } : null
+  const { nav, panel } = useNav(p, !tab.commit || tab.commit.startsWith('since:'))   // a single commit's new side is not the version the server reads
+  const options: DiffOptions | null = d && !d.unavailable ? { oldText: d.old_text, newText: d.new_text, rows: d.rows, language: languageOf(tab.path), layout: prefs.layout, fontSize: prefs.font_size, label: tab.path, looseContext: loose, canAnchor: can, onAnchor, nav } : null
   const { host, view, made, broken } = useView(p, options, () => { if (prefs.layout !== 'file') return false; save({ layout: 'split' }); return true })
 
   const insets: (Anchor & { id: string; el: ReactNode })[] = []
@@ -93,16 +123,18 @@ export function DiffPane(p: Common & { save: (p: Partial<Preferences>) => void; 
     {!!elsewhere && <p className="notice">{elsewhere} {elsewhere === 1 ? 'comment is' : 'comments are'} on lines that this view shows differently. <button onClick={p.openFull}>Show all changes to this file</button></p>}
     {!!hidden && <p className="notice">{hidden} {hidden === 1 ? 'comment is' : 'comments are'} on removed lines, which this layout does not show.</p>}
     {f && !d?.unavailable && d!.rows.every(r => r[0] === 'ctx') && <p className="notice">{loose ? 'Only whitespace changed.' : f.status === 'renamed' ? 'Renamed without other changes.' : 'No lines changed.'}</p>}
+    {panel}
     <div ref={host} className="editor" />
     {insets.map(i => createPortal(i.el, node(i.id), i.id))}
   </section>
 }
 
 export function FilePane(p: Common & { openCommit: (sha: string) => void }) {
-  const { rev, tab, prefs } = p, [blame, setBlame] = useState(false), [history, setHistory] = useState(false), file = useQuery({ queryKey: ['file', rev.id, tab.path], queryFn: () => get<{ text: string; unavailable?: string }>(`/revisions/${rev.id}/file` + query({ path: tab.path })) })
+  const { rev, tab, prefs } = p, [blame, setBlame] = useState(false), [history, setHistory] = useState(false), [outline, setOutline] = useState(false), { nav, panel, language } = useNav(p), file = useQuery({ queryKey: ['file', rev.id, tab.path], queryFn: () => get<{ text: string; unavailable?: string }>(`/revisions/${rev.id}/file` + query({ path: tab.path })) })
   const text = file.data?.text, rows = useRef<{ text: string; rows: Row[] } | null>(null)
   if (text !== undefined && rows.current?.text !== text) rows.current = { text, rows: Array.from({ length: text.split('\n').length - (text.endsWith('\n') || !text ? 1 : 0) }, (_, i): Row => ['ctx', i + 1, i + 1]) }
   const blamed = useQuery({ queryKey: ['blame', rev.id, tab.path], enabled: blame, queryFn: () => get<{ lines: string[]; commits: Record<string, { author: string; time: number; title: string }> }>(`/revisions/${rev.id}/blame` + query({ path: tab.path })) })
+  const symbols = useQuery({ queryKey: ['outline', rev.id, tab.path], enabled: outline, queryFn: () => get<CodeSymbol[]>(`/revisions/${rev.id}/outline` + query({ path: tab.path })) })
   const log = useQuery({ queryKey: ['history', rev.id, tab.path], enabled: history, queryFn: () => get<{ commits: Commit[]; complete: boolean }>(`/revisions/${rev.id}/history` + query({ path: tab.path })) })
   // Blame is shown beside the line numbers: commit and author on the first line of each run.
   const gutter = useMemo(() => {
@@ -110,13 +142,16 @@ export function FilePane(p: Common & { openCommit: (sha: string) => void }) {
     const width = String(b.lines.length).length
     return b.lines.map((sha, i) => ((sha === b.lines[i - 1] ? '' : `${short(sha)} ${b.commits[sha]?.author.slice(0, 14) ?? ''}`).padEnd(24) + String(i + 1).padStart(width)).replace(/ /g, '\u00a0'))
   }, [blame, blamed.data])
-  const { host, broken } = useView(p, text !== undefined ? { oldText: text, newText: text, rows: rows.current!.rows, language: languageOf(tab.path), layout: 'file', fontSize: prefs.font_size, label: tab.path, gutter } : null)
+  const { host, broken } = useView(p, text !== undefined ? { oldText: text, newText: text, rows: rows.current!.rows, language: languageOf(tab.path), layout: 'file', fontSize: prefs.font_size, label: tab.path, gutter, nav } : null)
   return <section className="pane-frame" aria-label={tab.path}>
     <div className="toolbar"><span className="path mono"><bdi>{tab.path}</bdi></span><span className="hint">Whole file at this version</span><span className="grow" />
-      <button aria-pressed={blame} onClick={() => setBlame(!blame)}>Blame</button><button aria-pressed={history} onClick={() => setHistory(!history)}>History</button></div>
+      {language && <button aria-pressed={outline} onClick={() => setOutline(!outline)}>Outline</button>}<button aria-pressed={blame} onClick={() => setBlame(!blame)}>Blame</button><button aria-pressed={history} onClick={() => setHistory(!history)}>History</button></div>
     {blame && blamed.error && <Failure error={blamed.error} />}{blame && blamed.isLoading && <Busy>Loading blame…</Busy>}
     {history && <div className="history">{log.error && <Failure error={log.error} />}{log.isLoading && <Busy>Loading history…</Busy>}
       {log.data && <><ul className="cards">{log.data.commits.map(c => <li key={c.sha}><button onClick={() => p.openCommit(c.sha)}><b>{c.title}</b><span className="hint"><span className="mono">{short(c.sha)}</span> {c.author}, {when(c.date)}</span></button></li>)}</ul>{!log.data.complete && <p className="hint">Only the latest 200 commits are listed.</p>}</>}</div>}
+    {outline && <div className="history" role="region" aria-label="Outline">{symbols.error && <Failure error={symbols.error} />}{symbols.isLoading && <Busy>Asking the {language} language server. The first question takes longer.</Busy>}
+      {symbols.data && (symbols.data.length ? <ul className="cards outline">{symbols.data.map((s, i) => <li key={i}><button style={{ paddingLeft: 8 + 16 * (s.depth ?? 0) }} onClick={() => p.goto({ path: tab.path, line: s.line })}><span><b className="mono">{s.name}</b> <span className="hint">{s.kind}, line {s.line}</span></span></button></li>)}</ul> : <p className="hint">Nothing to list.</p>)}</div>}
+    {panel}
     {file.error && <Failure error={file.error} retry={() => file.refetch()} />}{file.isPending && <Busy>Loading the file…</Busy>}{(file.data?.unavailable ?? broken) && <p className="notice">{file.data?.unavailable ?? broken}</p>}
     <div ref={host} className="editor" />
   </section>

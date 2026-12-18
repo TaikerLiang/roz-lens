@@ -62,7 +62,17 @@ export interface DiffOptions {
   onScroll?: () => void
   /** Replaces the line numbers of the full-file layout: one label per line of the new side. */
   gutter?: string[]
+  /** Code navigation on the new side: positions are lines and columns of the new text. */
+  nav?: { ask(kind: 'definition' | 'references' | 'callers', line: number, column: number): void; hover(line: number, column: number): Promise<string> }
 }
+const hovers = new WeakMap<monaco.editor.ITextModel, (line: number, column: number) => Promise<string> | undefined>()
+// What a language server says is shown as plain text, whatever it contains.
+monaco.languages.registerHoverProvider('*', { async provideHover(model, at) {
+  const text = await hovers.get(model)?.(at.lineNumber, at.column); if (!text) return null
+  const fence = '`'.repeat(Math.max(3, ...(text.match(/`+/g) ?? []).map(s => s.length + 1)))
+  return { contents: [{ value: `${fence}\n${text}\n${fence}` }] }
+} })
+const QUESTIONS = [['definition', 'Go to definition', monaco.KeyCode.F12], ['references', 'Find references', monaco.KeyMod.Shift | monaco.KeyCode.F12], ['callers', 'Find callers', monaco.KeyMod.Shift | monaco.KeyMod.Alt | monaco.KeyCode.KeyH]] as const
 
 const splitLines = (t: string) => { const l = t.split('\n'); if (l.at(-1) === '') l.pop(); return l }
 /** Throws if the rows do not describe both texts exactly. */
@@ -86,14 +96,14 @@ export function createDiffView(host: HTMLElement, opt: DiffOptions): DiffView {
   const dispose = () => { own.splice(0).reverse().forEach(d => d.dispose()); host.replaceChildren() }
   const gutter = new Set<number>([monaco.editor.MouseTargetType.GUTTER_LINE_NUMBERS, monaco.editor.MouseTargetType.GUTTER_GLYPH_MARGIN, monaco.editor.MouseTargetType.GUTTER_LINE_DECORATIONS])
 
-  function pane(el: HTMLElement, shown: Row[], text: string[], label: string, extra: monaco.editor.IStandaloneEditorConstructionOptions = {}) {
+  function pane(el: HTMLElement, shown: Row[], text: string[], label: string, extra: monaco.editor.IStandaloneEditorConstructionOptions = {}, isNew = true) {
     // A carriage return before the newline is part of Git's line, not a line break of its own.
     const model = monaco.editor.createModel(text.map(l => l.replace(/\r$/, '')).join('\n'), opt.language)
     model.updateOptions({ bracketColorizationOptions: { enabled: false, independentColorPoolPerBracketType: false } })
     own.push(model)
     if (model.getLineCount() !== Math.max(text.length, 1)) throw new Error('The editor splits lines differently from Git.')
     const ed = monaco.editor.create(el, { model, readOnly: true, domReadOnly: true, automaticLayout: true, scrollBeyondLastLine: false, wordWrap: 'off', folding: false, minimap: { enabled: false }, glyphMargin: true, lineDecorationsWidth: 18, lineNumbersMinChars: 4,
-      fontSize: opt.fontSize, fontFamily: 'ui-monospace, "SF Mono", Menlo, "Ubuntu Mono", "DejaVu Sans Mono", monospace', renderLineHighlight: 'none', occurrencesHighlight: 'off', selectionHighlight: false, matchBrackets: 'never', stickyScroll: { enabled: false }, links: false, hover: { enabled: false }, contextmenu: false, unicodeHighlight: { ambiguousCharacters: false }, ariaLabel: label, ...extra })
+      fontSize: opt.fontSize, fontFamily: 'ui-monospace, "SF Mono", Menlo, "Ubuntu Mono", "DejaVu Sans Mono", monospace', renderLineHighlight: 'none', occurrencesHighlight: 'off', selectionHighlight: false, matchBrackets: 'never', stickyScroll: { enabled: false }, links: false, hover: { enabled: !!opt.nav && isNew }, contextmenu: false, unicodeHighlight: { ambiguousCharacters: false }, ariaLabel: label, ...extra })
     own.push(ed)
     ed.createDecorationsCollection(shown.flatMap(([kind], i) => kind === 'ctx' ? [] : [{ range: new monaco.Range(i + 1, 1, i + 1, 1), options: { isWholeLine: true, className: `row-${kind}`, marginClassName: `row-${kind}`, linesDecorationsClassName: `sign-${kind}` } }]))
     const zoneTypes = new Set<number>([monaco.editor.MouseTargetType.GUTTER_VIEW_ZONE, monaco.editor.MouseTargetType.CONTENT_VIEW_ZONE, monaco.editor.MouseTargetType.OVERLAY_WIDGET])
@@ -104,6 +114,12 @@ export function createDiffView(host: HTMLElement, opt: DiffOptions): DiffView {
       const r = shown[e.target.position.lineNumber - 1]
       if (r) opt.onAnchor?.(anchorOf(r), e.event.shiftKey)
     }))
+    if (opt.nav && isNew) {                              // only lines that exist in the new text can be asked about
+      const nav = opt.nav, here = (p: monaco.IPosition | null) => { const r = p && shown[p.lineNumber - 1]; return r && r[2] !== null ? [r[2], p.column] as const : null }
+      hovers.set(model, (line, column) => { const at = here({ lineNumber: line, column }); return at ? nav.hover(...at) : undefined })
+      for (const [kind, label, key] of QUESTIONS) own.push(ed.addAction({ id: 'rw-' + kind, label, keybindings: [key], run: e => { const at = here(e.getPosition()); if (at) nav.ask(kind, ...at) } }))
+      own.push(ed.onMouseDown(e => { const at = (e.event.metaKey || e.event.ctrlKey) && e.target.type === monaco.editor.MouseTargetType.CONTENT_TEXT ? here(e.target.position) : null; if (at) nav.ask('definition', ...at) }))
+    }
     return ed
   }
 
@@ -116,7 +132,7 @@ export function createDiffView(host: HTMLElement, opt: DiffOptions): DiffView {
       const els = (['old', 'new'] as const).map(side => { const d = document.createElement('div'); d.className = 'pane'; d.dataset.side = side; return d })
       host.append(...els)
       const left = rows.filter(r => r[1] !== null), right = rows.filter(r => r[2] !== null)
-      add(pane(els[0], left, o, `${opt.label}, old version`), left, r => r[1])
+      add(pane(els[0], left, o, `${opt.label}, old version`, {}, false), left, r => r[1])
       add(pane(els[1], right, n, `${opt.label}, new version`), right, r => r[2])
       let dels: Row[] = [], adds: Row[] = []
       const flush = () => { for (let i = 0; i < Math.max(dels.length, adds.length); i++) visual.push([dels[i] ?? null, adds[i] ?? null]); dels = []; adds = [] }
@@ -129,7 +145,7 @@ export function createDiffView(host: HTMLElement, opt: DiffOptions): DiffView {
       const gone = layout === 'file' && !n.length         // a deleted file has only an old side
       const shown = layout === 'unified' ? rows : rows.filter(r => gone ? r[1] !== null : r[2] !== null)
       const at = new Map(shown.map((r, i) => [r, i + 1])), width = String(Math.max(o.length, n.length)).length, pad = (v: number | null) => String(v ?? '').padStart(width, '\u2007')
-      add(pane(el, shown, shown.map(r => r[2] !== null ? n[r[2] - 1] : o[r[1]! - 1]), opt.label, layout === 'unified' ? { lineNumbersMinChars: 2 * width + 2, lineNumbers: i => { const r = shown[i - 1]; return r ? `${pad(r[1])} ${pad(r[2])}` : '' } } : opt.gutter ? { lineNumbersMinChars: Math.max(...opt.gutter.map(g => g.length), 4) + 1, lineNumbers: i => opt.gutter![(shown[i - 1]?.[2] ?? 0) - 1] ?? '' } : {}), shown, r => at.get(r) ?? null)
+      add(pane(el, shown, shown.map(r => r[2] !== null ? n[r[2] - 1] : o[r[1]! - 1]), opt.label, layout === 'unified' ? { lineNumbersMinChars: 2 * width + 2, lineNumbers: i => { const r = shown[i - 1]; return r ? `${pad(r[1])} ${pad(r[2])}` : '' } } : opt.gutter ? { lineNumbersMinChars: Math.max(...opt.gutter.map(g => g.length), 4) + 1, lineNumbers: i => opt.gutter![(shown[i - 1]?.[2] ?? 0) - 1] ?? '' } : {}, !gone), shown, r => at.get(r) ?? null)
       visual = shown.map(r => [r, r])
     }
   } catch (e) { dispose(); throw e }

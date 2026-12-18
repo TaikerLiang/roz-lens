@@ -2,9 +2,11 @@
 import contextlib
 import fcntl
 import hashlib
+import io
 import os
 import re
 import subprocess
+import tarfile
 import threading
 from pathlib import Path
 
@@ -155,6 +157,18 @@ def _log(repo, *args):
 
 def commits(repo, base, head):
     return _log(repo, f"{base}..{head}", "--")
+
+
+def export(repo, sha, dest, skip=None):
+    """Writes the files of one commit into a new folder. Links and special files are left out, and so is every name that skip accepts."""
+    raw = run(repo, "archive", "--format=tar", sha, timeout=300)
+
+    def keep(member, path):
+        if not (member.isfile() or member.isdir()) or (skip and skip(member.name.rsplit("/", 1)[-1])):
+            return None
+        return tarfile.data_filter(member, path)
+    with tarfile.open(fileobj=io.BytesIO(raw)) as t:
+        t.extractall(dest, filter=keep)
 
 
 def history(repo, sha, path, limit=200):

@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef, useState } from 'react'
-import { api, get, query, type ChangedFile, type Preferences, type Revision, type Tab } from './api'
+import { type Navigation, api, get, query, type ChangedFile, type Preferences, type Revision, type Tab } from './api'
 import { DiffPane, FilePane, type Jump } from './DiffPane'
 import { Help, QuickOpen, SearchPanel, type Search } from './Find'
 import { Overview } from './Overview'
@@ -27,6 +27,7 @@ function Loaded({ id, prefs, save, demo, rev }: Props & { rev: Revision }) {
   const [search, setSearch] = useState<Search>({ q: '', regex: false, case: false, glob: '' }), [dialog, setDialog] = useState<'quick' | 'help' | null>(null), [jump, setJump] = useState<Jump | null>(null), jumped = useRef(0), [error, setError] = useState<unknown>(null), [refreshing, setRefreshing] = useState(false)
   // Looks for a newer version once a minute while the page is visible. It never changes what is on screen.
   const remote = useQuery({ queryKey: ['remote', id], queryFn: () => get<{ newer: boolean }>(`/revisions/${id}/remote`), refetchInterval: 60_000, staleTime: 0 })
+  const navigation = useQuery({ queryKey: ['navigation'], queryFn: () => get<Navigation>('/navigation'), staleTime: Infinity }).data
   const tree = useQuery({ queryKey: ['tree', id], queryFn: () => get<{ path: string; kind: string }[]>(`/revisions/${id}/tree`), enabled: left === 'files' })
   const inCommit = useQuery({ queryKey: ['commit-files', id, commit], queryFn: () => get<ChangedFile[]>(`/revisions/${id}/commit-files` + query({ commit })), enabled: !!commit })
   const earlier = rev.revisions.filter(r => r.id < id && r.head_sha !== rev.head_sha)
@@ -61,7 +62,8 @@ function Loaded({ id, prefs, save, demo, rev }: Props & { rev: Revision }) {
     if (run[key]) { e.preventDefault(); run[key]() }
   }
   useEffect(() => { const f = (e: KeyboardEvent) => keys.current(e); addEventListener('keydown', f, true); return () => removeEventListener('keydown', f, true) }, [])
-  const pane = tab && { rev, tab, prefs, jump: jump?.path === tab.path ? jump : null, jumped, onTop: remember }, key = tab && tab.kind + tab.path + tab.commit
+  const goto = (h: { path: string; line: number }) => { openFile(h.path); jumpTo(h.path, { side: 'new', line: h.line }) }
+  const pane = tab && { rev, tab, prefs, jump: jump?.path === tab.path ? jump : null, jumped, onTop: remember, navigation, goto }, key = tab && tab.kind + tab.path + tab.commit
 
   return <div className="workbench" style={{ gridTemplateColumns: `${prefs.left_open ? `${prefs.left}px 5px` : '0 0'} minmax(0, 1fr) ${prefs.right_open ? `5px ${prefs.right}px` : '0 0'}` }}>
     <header className="bar">
@@ -82,7 +84,7 @@ function Loaded({ id, prefs, save, demo, rev }: Props & { rev: Revision }) {
       <div className="scroll">
         {left === 'changes' && (inCommit.error && commit ? <Failure error={inCommit.error} /> : files ? <Tree items={files} label="Changed files" startOpen selected={tab?.kind === 'diff' && tab.commit === commit ? tab.path : undefined} onOpen={f => openDiff(f.path)} extra={f => <><Stats f={f} />{!commit && <input type="checkbox" aria-label={`Viewed ${f.path}`} title="Viewed" checked={viewed.has(f.path)} onChange={e => setViewed(f.path, e.target.checked)} />}</>} /> : <Busy>Loading files…</Busy>)}
         {left === 'files' && (tree.error ? <Failure error={tree.error} retry={() => tree.refetch()} /> : tree.data ? <Tree items={tree.data} label="All files" startOpen={false} selected={tab?.kind === 'file' ? tab.path : undefined} onOpen={f => openFile(f.path)} /> : <Busy>Loading files…</Busy>)}
-        {left === 'search' && <SearchPanel id={id} value={search} onChange={setSearch} open={h => { openFile(h.path); jumpTo(h.path, { side: 'new', line: h.line }) }} />}
+        {left === 'search' && <SearchPanel id={id} value={search} onChange={setSearch} open={goto} languages={navigation?.languages ?? []} />}
       </div></>}
     </nav>
     {prefs.left_open ? <Divider label="Resize file list" value={prefs.left} min={180} max={700} onChange={left => save({ left })} /> : <span />}
@@ -102,7 +104,7 @@ function Loaded({ id, prefs, save, demo, rev }: Props & { rev: Revision }) {
     {prefs.right_open ? <Divider flip label="Resize review panel" value={prefs.right} min={240} max={800} onChange={right => save({ right })} /> : <span />}
     {prefs.right_open && <ReviewPanel rev={rev} show={right} setShow={setRight} jump={(path, at) => { openDiff(path, null); jumpTo(path, at) }} />}
     {dialog === 'quick' && <QuickOpen id={id} changed={rev.files} close={() => setDialog(null)} open={(path, full) => full ? openFile(path) : openDiff(path, null)} />}
-    {dialog === 'help' && <Help close={() => setDialog(null)} />}
+    {dialog === 'help' && <Help close={() => setDialog(null)} navigation={!!navigation?.enabled} />}
   </div>
 }
 

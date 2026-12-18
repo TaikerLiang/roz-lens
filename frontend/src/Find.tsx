@@ -1,16 +1,28 @@
 import { useQuery } from '@tanstack/react-query'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { get, query, type ChangedFile, type Hit } from './api'
+import { get, query, type ChangedFile, type CodeSymbol, type Hit } from './api'
 import { Busy, Failure, moveFocus } from './ui'
 
 export interface Search { q: string; regex: boolean; case: boolean; glob: string }
-export function SearchPanel({ id, value, onChange, open }: { id: number; value: Search; onChange: (s: Search) => void; open: (h: Hit) => void }) {
-  const [form, setForm] = useState(value), input = useRef<HTMLInputElement>(null)
+export function SearchPanel({ id, value, onChange, open, languages }: { id: number; value: Search; onChange: (s: Search) => void; open: (h: { path: string; line: number }) => void; languages: string[] }) {
+  const [form, setForm] = useState(value), input = useRef<HTMLInputElement>(null), [kind, setKind] = useState(''), [name, setName] = useState('')
+  const symbols = useQuery({ queryKey: ['symbols', id, kind, name], enabled: !!kind && !!name, queryFn: () => get<CodeSymbol[]>(`/revisions/${id}/symbols` + query({ q: name, language: kind })) })
   useEffect(() => { input.current?.select() }, [])
   const found = useQuery({ queryKey: ['search', id, value], enabled: !!value.q, queryFn: () => get<{ hits: Hit[]; truncated: boolean }>(`/revisions/${id}/search` + query({ ...value })) })
   const files = useMemo(() => { const m = new Map<string, Hit[]>(); found.data?.hits.forEach(h => m.set(h.path, [...(m.get(h.path) ?? []), h])); return [...m] }, [found.data])
+  if (kind) return <div className="search">
+    <form onSubmit={e => { e.preventDefault(); setName(form.q) }}>
+      <select aria-label="Search for" value={kind} onChange={e => setKind(e.target.value)}><option value="">Text</option>{languages.map(l => <option key={l} value={l}>{l[0].toUpperCase() + l.slice(1)} symbols</option>)}</select>
+      <input aria-label="Symbol name" placeholder="Class, function or method name" value={form.q} onChange={e => setForm({ ...form, q: e.target.value })} autoFocus spellCheck={false} />
+      <div className="inline"><span className="grow" /><button disabled={!form.q}>Search</button></div>
+    </form>
+    {symbols.error && <Failure error={symbols.error} />}{symbols.isLoading && <Busy>Asking the {kind} language server. The first question takes longer.</Busy>}
+    {symbols.data && <p className="hint summary" role="status">{symbols.data.length ? `${symbols.data.length} ${symbols.data.length === 1 ? 'symbol' : 'symbols'}` : 'No symbols found.'}</p>}
+    <div onKeyDown={moveFocus}>{symbols.data?.map((s, i) => <button data-row className="hit" key={i} onClick={() => open(s)} title={`${s.path}:${s.line}`}><b>{s.name}</b> <span className="hint">{s.kind}{s.container ? ` in ${s.container}` : ''}, {s.path.split('/').pop()}:{s.line}</span></button>)}</div>
+  </div>
   return <div className="search">
     <form onSubmit={e => { e.preventDefault(); onChange(form) }}>
+      {!!languages.length && <select aria-label="Search for" value={kind} onChange={e => setKind(e.target.value)}><option value="">Text</option>{languages.map(l => <option key={l} value={l}>{l[0].toUpperCase() + l.slice(1)} symbols</option>)}</select>}
       <input ref={input} aria-label="Search all files" placeholder="Search all files" value={form.q} onChange={e => setForm({ ...form, q: e.target.value })} autoFocus spellCheck={false} />
       <input aria-label="Only in paths" placeholder="Only in paths, such as *.java or src/**" value={form.glob} onChange={e => setForm({ ...form, glob: e.target.value })} spellCheck={false} />
       <div className="inline"><label className="check"><input type="checkbox" checked={form.case} onChange={e => setForm({ ...form, case: e.target.checked })} /> Match case</label><label className="check"><input type="checkbox" checked={form.regex} onChange={e => setForm({ ...form, regex: e.target.checked })} /> Regex</label><span className="grow" /><button disabled={!form.q}>Search</button></div>
@@ -49,8 +61,9 @@ export function QuickOpen({ id, changed, open, close }: { id: number; changed: C
 }
 
 const KEYS = [['Ctrl/Cmd + P', 'Open a file by name'], ['Ctrl/Cmd + Shift + F', 'Search all files'], ['[ and ]', 'Previous and next changed file'], ['v', 'Mark the file viewed or not viewed'], ['c', 'Draft a comment on the selected lines'], ['?', 'Show this list']]
-export function Help({ close }: { close: () => void }) {
+const NAV_KEYS = [['F12, or Ctrl/Cmd + click', 'Go to definition'], ['Shift + F12', 'Find references'], ['Shift + Alt + H', 'Find callers'], ['Hold the pointer over a name', 'Show its type and documentation']]
+export function Help({ close, navigation }: { close: () => void; navigation: boolean }) {
   const dialog = useRef<HTMLDialogElement>(null)
   useEffect(() => dialog.current?.showModal(), [])
-  return <dialog ref={dialog} onClose={close} aria-labelledby="keys"><h2 id="keys">Keyboard shortcuts</h2><table><tbody>{KEYS.map(([k, what]) => <tr key={k}><th scope="row"><kbd>{k}</kbd></th><td>{what}</td></tr>)}</tbody></table><button onClick={close}>Close</button></dialog>
+  return <dialog ref={dialog} onClose={close} aria-labelledby="keys"><h2 id="keys">Keyboard shortcuts</h2><table><tbody>{[...KEYS, ...(navigation ? NAV_KEYS : [])].map(([k, what]) => <tr key={k}><th scope="row"><kbd>{k}</kbd></th><td>{what}</td></tr>)}</tbody></table><button onClick={close}>Close</button></dialog>
 }

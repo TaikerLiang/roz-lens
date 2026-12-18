@@ -18,6 +18,12 @@ export interface MrItem { iid: number; title: string; state: string; draft: bool
 export interface Draft { id: number; revision_id: number; version: number | null; head_sha: string; path: string | null; start_side: Side; start_line: number; end_side: Side; end_line: number; excerpt: string | null; body: string; state: 'local' | 'sending' | 'unknown'; created_at: string; updated_at: string }
 export interface Note { id: number; mine: boolean; author: Person; created_at: string; edited: boolean; body: string }
 export interface Thread { id: string; kind: 'general' | 'inline' | 'outdated' | 'unplaced'; path?: string; line?: number; side?: Side; start_line?: number | null; resolvable: boolean; resolved: boolean; notes: Note[] }
+export interface Navigation { enabled: boolean; reason: string | null; languages: string[] }
+export interface Place { path: string; line: number; column: number; text: string; name?: string }
+export interface Places { places: Place[]; outside: number }
+export interface CodeSymbol extends Place { kind: string; container?: string; depth?: number }
+/** The language whose server can answer questions about this file, if navigation is on for it. */
+export const languageFor = (path: string, nav?: Navigation) => { const l = /\.pyi?$/i.test(path) ? 'python' : /\.java$/i.test(path) ? 'java' : ''; return nav?.languages.includes(l) ? l : null }
 export interface Hit { path: string; line: number; column: number; text: string }
 export interface Pipelines { pipeline: { id: number; status: string; sha: string; web_url: string } | null; for_this_revision: boolean; jobs_complete: boolean; jobs_problem: string | null; merge_result: boolean; jobs: { id: number; name: string; stage: string; status: string; web_url: string; allow_failure: boolean }[] }
 

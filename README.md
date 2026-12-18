@@ -23,6 +23,18 @@ Use `requirements.lock` rather than `uv sync` with a mirror: `uv.lock` records t
 ```
 Open the address it prints and enter the access code from the terminal. Data is kept in `~/.review-workbench` (change with `--home`).
 
+## Code navigation (optional, off by default)
+```sh
+./workbench --navigation                                   # Python, using the language server installed by npm ci
+./workbench --navigation --java-server DIR --java-runtime DIR --jdk DIR   # also Java
+```
+With it on, in a Python or Java file: F12 or Ctrl/Cmd + click goes to the definition, Shift + F12 lists references, Shift + Alt + H lists callers, holding the pointer over a name shows its type, the whole-file view has an Outline, and Search can look for symbols.
+
+- A language server reads the code under review, so it only runs inside a sandbox: it can read a copy of one commit, write to its own folder, and reach no network. The app checks this at start. If the check fails, navigation stays off and the terminal says why.
+- macOS uses `sandbox-exec`. Ubuntu needs `bubblewrap` and a systemd user session, and **has not been verified yet**: run the M0.1 isolation suite on the company machine before relying on it.
+- Java needs an Eclipse JDT language server (`--java-server`), a Java installation new enough to run it (`--java-runtime`, default `JAVA_HOME`), and optionally the JDK your projects use (`--jdk`). None of these is downloaded by the app. Build files are never read, so types from libraries such as Spring are not resolved.
+- The first question in a project takes longer, because the server starts and reads the project. Servers stop after 15 minutes without use.
+
 ## Back up and clean up
 ```sh
 ./workbench --backup ~/review-backup.db      # drafts, progress and settings; safe while the app runs; holds no token

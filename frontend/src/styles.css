@@ -62,3 +62,4 @@ dialog { color: var(--ink); background: var(--raised); border: 1px solid var(--l
 .signin .gate { margin: 0 auto; padding: 0 }
 .card footer, .card .buttons { display: flex; gap: 6px; flex-wrap: wrap; align-items: center } .card footer .editing { flex-basis: 100% } .acts { float: right } .wide { flex-basis: 100% } .card .notice { border: 0; border-radius: 4px; margin-top: 6px }
 .history { max-height: 40%; overflow: auto; border-bottom: 1px solid var(--line); flex: none } .history .cards { border-top: 0 } .toolbar [aria-pressed=true] { background: var(--pick); border-color: var(--accent) } .filter .hint { margin: 0 }
+.history > .inline { padding: 6px 8px; gap: 8px; position: sticky; top: 0; background: var(--bg); z-index: 1 } .history > .hint { padding: 0 8px } .cards.outline button { padding-top: 4px; padding-bottom: 4px } .search select { width: 100% }
