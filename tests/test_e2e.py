@@ -465,3 +465,56 @@ def test_navigation_is_not_offered_when_off(app, visit):
     page.keyboard.press("ControlOrMeta+Shift+f")
     page.get_by_label("Search all files").wait_for()
     assert not page.get_by_label("Search for").count()
+
+
+def test_command_palette_and_next_unviewed_or_discussion(app, visit):
+    page = visit(app)
+    open_mr(page)
+    selected = lambda: page.locator(".tab.selected").inner_text().split("\n")[0].strip()  # noqa: E731
+    page.keyboard.press("u")  # the first file in the tree
+    page.locator(".tab.selected", has_text="contacts.md").wait_for()
+    page.keyboard.press("v")
+    page.keyboard.press("u")
+    page.locator(".tab.selected", has_text="payments-runbook.md").wait_for()
+    page.keyboard.press("Shift+U")  # contacts.md is viewed, so going back wraps to the last file
+    page.locator(".tab.selected", has_text="reconcile.py").wait_for()
+    page.keyboard.press("d")
+    page.locator(".tab.selected", has_text="PaymentService.java").wait_for()
+    page.locator(".row-picked").first.wait_for()
+    page.keyboard.press("d")
+    page.locator(".tab.selected", has_text="reconcile.py").wait_for()
+    page.keyboard.press("F1")
+    page.get_by_role("combobox", name="Command").fill("unified")
+    page.keyboard.press("Enter")
+    page.locator(".pane[data-side=unified]").wait_for()
+    page.keyboard.press("ControlOrMeta+Shift+p")
+    page.get_by_role("combobox", name="Command").fill("dark")
+    assert page.get_by_role("dialog", name="Commands").get_by_role("option").first.inner_text().startswith("Theme: dark")
+    page.keyboard.press("Enter")
+    from playwright.sync_api import expect
+    expect(page.get_by_label("Theme")).to_have_value("dark")
+    assert selected().startswith("reconcile.py")
+
+
+def test_comment_templates(app, visit):
+    page = visit(app)
+    open_mr(page)
+    open_file(page, "reconcile.py")
+    number(page, "new", 11).click()
+    page.get_by_label("Draft comment").fill("First.")
+    page.locator(".inset").get_by_label("Insert a template").select_option(label="Edit templates…")
+    page.get_by_role("button", name="Add a template").click()
+    page.get_by_label("Template name").fill("Needs a test")
+    assert page.get_by_role("button", name="Save").is_disabled()  # a name without text
+    page.get_by_label("Template text").fill("Please add a test for this.")
+    page.get_by_role("button", name="Save").click()
+    page.locator(".inset").get_by_label("Insert a template").select_option(label="Needs a test")
+    from playwright.sync_api import expect
+    expect(page.get_by_label("Draft comment")).to_have_value("First.\n\nPlease add a test for this.")
+    page.locator(".inset").get_by_role("button", name="Done").click()
+    page.locator(".inset .draft", has_text="Please add a test for this.").wait_for()
+    assert drafts(app) == [(11, "First.\n\nPlease add a test for this.")]
+    page.reload()  # templates are kept
+    open_file(page, "reconcile.py")
+    page.locator(".inset").get_by_role("button", name="Edit").click()
+    assert page.locator(".inset").get_by_label("Insert a template").locator("option").all_inner_texts() == ["Template…", "Needs a test", "Edit templates…"]

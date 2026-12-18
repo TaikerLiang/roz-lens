@@ -340,3 +340,13 @@ def test_database_from_before_draft_state_is_upgraded(tmp_path, monkeypatch, had
                 c.execute(add)
     new = db.Database(tmp_path / "review.db")
     assert new.one("PRAGMA user_version")["user_version"] == 4 and new.all("SELECT state FROM draft") == []
+
+
+def test_comment_templates_are_validated(api):
+    prefs = api.get("/api/preferences").json()
+    assert prefs["templates"] == []
+    good = {**prefs, "templates": [{"name": "Nit", "body": "**Nit:** "}]}
+    assert api.put("/api/preferences", json=good).status_code == 204 and api.get("/api/preferences").json() == good
+    for bad in ([{"name": "", "body": "x"}], [{"name": "x", "body": ""}], [{"name": "x" * 61, "body": "x"}], [{"name": "x", "body": "x"}] * 31, "x"):
+        assert api.put("/api/preferences", json={**prefs, "templates": bad}).status_code == 422
+    assert api.get("/api/preferences").json() == good

@@ -10,6 +10,9 @@ Date: 2026-12-19. Status: **fixture-verified, not accepted.** The AI part of M2 
 | See only what changed since an earlier version | Changes → "Since version N" |
 | File history, and any earlier commit's diff of that file | Whole-file view → History |
 | Blame | Whole-file view → Blame |
+| Run any command by name (added 2026-12-19) | Ctrl/Cmd + Shift + P, or F1 |
+| Next file not yet viewed, next open discussion (added 2026-12-19) | `u` and `d`; with Shift for the previous one |
+| Comment templates you can edit (added 2026-12-19) | "Template…" in the draft and reply editors |
 | Backup and cleanup | `./workbench --backup FILE`, `./workbench --cleanup` (see README) |
 
 ## Results
@@ -31,5 +34,5 @@ Date: 2026-12-19. Status: **fixture-verified, not accepted.** The AI part of M2 
 
 ## Not done
 - AI summary and findings (blocked, see above).
-- Multiple merge requests in one window, comment templates, command palette and a settings page beyond theme, layout and font size.
+- Multiple merge requests in one window (each merge request has its own address, so browser tabs work), and a settings page beyond theme, layout and font size.
 - Company environment validation (Stage 2 of M1a and M1b) is still pending and still required for acceptance.

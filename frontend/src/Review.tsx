@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef, useState } from 'react'
-import { api, get, type Draft, type Note, type Revision, type Side, type Thread } from './api'
+import { api, get, type Draft, type Note, type Preferences, type Revision, type Side, type Thread } from './api'
 import { Markdown } from './Markdown'
 import { Busy, Failure, short, when } from './ui'
 
@@ -12,6 +12,31 @@ const lines = (a: number | null | undefined, b: number) => a && a !== b ? `lines
 
 const replies = new Map<string, string>()            // unsent text, kept while the page is open
 /** Replying is the one thing this application sends to GitLab, and only when the user presses Send. */
+/** Reusable comment texts, kept with the preferences on this computer. */
+function Templates({ insert }: { insert: (text: string) => void }) {
+  const client = useQueryClient(), prefs = useQuery({ queryKey: ['preferences'], queryFn: () => get<Preferences>('/preferences') }).data
+  const [editing, setEditing] = useState<Preferences['templates'] | null>(null), [error, setError] = useState<unknown>(null), dialog = useRef<HTMLDialogElement>(null)
+  useEffect(() => { if (editing) dialog.current?.showModal() }, [!!editing])
+  if (!prefs) return null
+  const set = (i: number, change: Partial<Preferences['templates'][number]>) => setEditing(list => list!.map((t, j) => j === i ? { ...t, ...change } : t))
+  const save = async () => {
+    const next = { ...client.getQueryData<Preferences>(['preferences'])!, templates: editing!.map(t => ({ name: t.name.trim(), body: t.body })).filter(t => t.name || t.body.trim()) }
+    try { await api('PUT', '/preferences', next); client.setQueryData(['preferences'], next); setEditing(null) } catch (e) { setError(e) }
+  }
+  return <>
+    <select aria-label="Insert a template" value="" onChange={e => { if (e.target.value === 'edit') { setError(null); setEditing(prefs.templates) } else insert(prefs.templates[+e.target.value].body) }}>
+      <option value="" disabled>Template…</option>{prefs.templates.map((t, i) => <option key={i} value={i}>{t.name}</option>)}<option value="edit">Edit templates…</option></select>
+    {editing && <dialog ref={dialog} className="templates" onClose={() => setEditing(null)} aria-labelledby="templates"><h2 id="templates">Comment templates</h2>
+      {!editing.length && <p className="hint">No templates yet. A template is a comment text you use often.</p>}
+      {editing.map((t, i) => <fieldset key={i}><div className="inline"><input aria-label="Template name" placeholder="Name" maxLength={60} value={t.name} onChange={e => set(i, { name: e.target.value })} /><button onClick={() => setEditing(editing.filter((_, j) => j !== i))}>Remove</button></div>
+        <textarea aria-label="Template text" rows={3} maxLength={5000} placeholder="Text. Markdown works." value={t.body} onChange={e => set(i, { body: e.target.value })} /></fieldset>)}
+      {!!error && <Failure error={error} />}
+      <div className="buttons"><button disabled={editing.length >= 30} onClick={() => setEditing([...editing, { name: '', body: '' }])}>Add a template</button><span className="grow" /><button className="primary" disabled={editing.some(t => !t.name.trim() !== !t.body.trim())} onClick={save}>Save</button><button onClick={() => setEditing(null)}>Cancel</button></div>
+    </dialog>}
+  </>
+}
+const added = (text: string, more: string) => text.trim() ? text.replace(/\n*$/, '\n\n') + more : more
+
 function Reply({ thread, rev }: { thread: Thread; rev: Revision }) {
   const key = rev.id + thread.id, client = useQueryClient(), [text, setText] = useState(replies.get(key)), [busy, setBusy] = useState(false), [error, setError] = useState<unknown>(null)
   const change = (t?: string) => { if (t === undefined) replies.delete(key); else replies.set(key, t); setText(t) }
@@ -24,7 +49,7 @@ function Reply({ thread, rev }: { thread: Thread; rev: Revision }) {
   return <div className="editing">
     <textarea aria-label="Reply" rows={3} value={text} autoFocus disabled={busy} onChange={e => change(e.target.value)} placeholder="Write a reply. Markdown works." onKeyDown={e => { if (e.key === 'Escape' && !text.trim()) change(undefined) }} />
     {!!error && <Failure error={error} />}
-    <div className="buttons"><button className="primary" disabled={busy || !text.trim()} onClick={send}>{busy ? 'Sending…' : 'Send to GitLab'}</button><button disabled={busy} onClick={() => change(undefined)}>Cancel</button></div>
+    <div className="buttons"><button className="primary" disabled={busy || !text.trim()} onClick={send}>{busy ? 'Sending…' : 'Send to GitLab'}</button><button disabled={busy} onClick={() => change(undefined)}>Cancel</button><Templates insert={t => change(added(text, t))} /></div>
   </div>
 }
 
@@ -118,7 +143,7 @@ export function DraftEditor({ rev, writing: w, onCreated, onClose }: { rev: Revi
     <textarea aria-label="Draft comment" rows={4} value={body} onChange={e => { w.body = e.target.value; setBody(e.target.value) }} placeholder="Write a draft. Markdown works."
       onKeyDown={e => { if (e.key === 'Escape' || (e.key === 'Enter' && (e.metaKey || e.ctrlKey))) { e.preventDefault(); body.trim() || !w.id ? finish() : discard() } }} />
     {!!error && <Failure error={error} retry={flush} />}
-    <div className="buttons"><SendDraft rev={rev} primary before={async () => (await flush()) ? w.id : undefined} after={() => { w.dropped = true; onClose() }} /><button className={canSend ? '' : 'primary'} disabled={!body.trim()} onClick={finish}>Done</button><button onClick={discard}>{w.id ? 'Delete draft' : 'Cancel'}</button>
+    <div className="buttons"><SendDraft rev={rev} primary before={async () => (await flush()) ? w.id : undefined} after={() => { w.dropped = true; onClose() }} /><button className={canSend ? '' : 'primary'} disabled={!body.trim()} onClick={finish}>Done</button><button onClick={discard}>{w.id ? 'Delete draft' : 'Cancel'}</button><Templates insert={t => { w.body = added(body, t); setBody(w.body) }} />
       <span className="hint" role="status">{state === 'saving' ? 'Saving…' : state === 'saved' && body === w.saved ? 'Saved on this computer' : ''}</span></div>
   </div>
 }

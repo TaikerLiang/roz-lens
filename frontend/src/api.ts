@@ -12,7 +12,7 @@ export interface Revision {
   files: ChangedFile[]; commits: Commit[]; viewed: string[]; tabs: { tabs: Tab[]; active: number } | null
 }
 export interface Diff { file: ChangedFile; unavailable?: string; old_text: string; new_text: string; rows: Row[]; no_inline: string | null; same: Record<Side, boolean>; anchors: Record<Side, [number, number][]> }
-export interface Preferences { theme: 'system' | 'light' | 'dark'; layout: Layout; font_size: number; left: number; right: number; left_open: boolean; right_open: boolean }
+export interface Preferences { theme: 'system' | 'light' | 'dark'; layout: Layout; font_size: number; left: number; right: number; left_open: boolean; right_open: boolean; templates: { name: string; body: string }[] }
 export interface Status { demo: boolean; url: string | null; ssh_host: string | null; token: boolean; can_remember: boolean }
 export interface MrItem { iid: number; title: string; state: string; draft: boolean; source_branch: string; target_branch: string; updated_at: string; author: Person }
 export interface Draft { id: number; revision_id: number; version: number | null; head_sha: string; path: string | null; start_side: Side; start_line: number; end_side: Side; end_line: number; excerpt: string | null; body: string; state: 'local' | 'sending' | 'unknown'; created_at: string; updated_at: string }

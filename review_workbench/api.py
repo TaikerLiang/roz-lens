@@ -49,6 +49,11 @@ class Tabs(BaseModel):
     active: int = Field(ge=0)
 
 
+class Template(BaseModel):
+    name: str = Field(min_length=1, max_length=60)
+    body: str = Field(min_length=1, max_length=5000)
+
+
 class Preferences(BaseModel):
     theme: Literal["system", "light", "dark"] = "system"
     layout: Literal["split", "unified", "file"] = "split"
@@ -57,6 +62,7 @@ class Preferences(BaseModel):
     right: int = Field(360, ge=240, le=800)
     left_open: bool = True
     right_open: bool = True
+    templates: list[Template] = Field(default_factory=list, max_length=30)  # reusable comment texts
 
 
 class Access:

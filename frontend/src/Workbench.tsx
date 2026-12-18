@@ -2,9 +2,9 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef, useState } from 'react'
 import { type Navigation, api, get, query, type ChangedFile, type Preferences, type Revision, type Tab } from './api'
 import { DiffPane, FilePane, type Jump } from './DiffPane'
-import { Help, QuickOpen, SearchPanel, type Search } from './Find'
+import { Help, Palette, QuickOpen, SearchPanel, type Command, type Search } from './Find'
 import { Overview } from './Overview'
-import { ReviewPanel, type At } from './Review'
+import { ReviewPanel, useThreads, type At } from './Review'
 import { inTreeOrder, Tree } from './Tree'
 import { Busy, Failure, partial, short } from './ui'
 
@@ -24,7 +24,7 @@ function Loaded({ id, prefs, save, demo, rev }: Props & { rev: Revision }) {
   const client = useQueryClient()
   const [{ tabs, active }, setTabs] = useState<{ tabs: Tab[]; active: number }>(() => rev.tabs ?? { tabs: [{ kind: 'overview', path: '', commit: null, top: 1 }], active: 0 })
   const [left, setLeft] = useState<'changes' | 'files' | 'search'>('changes'), [right, setRight] = useState<'discussions' | 'drafts'>('discussions'), [commit, setCommit] = useState<string | null>(null)
-  const [search, setSearch] = useState<Search>({ q: '', regex: false, case: false, glob: '' }), [dialog, setDialog] = useState<'quick' | 'help' | null>(null), [jump, setJump] = useState<Jump | null>(null), jumped = useRef(0), [error, setError] = useState<unknown>(null), [refreshing, setRefreshing] = useState(false)
+  const [search, setSearch] = useState<Search>({ q: '', regex: false, case: false, glob: '' }), [dialog, setDialog] = useState<'quick' | 'help' | 'palette' | null>(null), [jump, setJump] = useState<Jump | null>(null), jumped = useRef(0), [error, setError] = useState<unknown>(null), [refreshing, setRefreshing] = useState(false)
   // Looks for a newer version once a minute while the page is visible. It never changes what is on screen.
   const remote = useQuery({ queryKey: ['remote', id], queryFn: () => get<{ newer: boolean }>(`/revisions/${id}/remote`), refetchInterval: 60_000, staleTime: 0 })
   const navigation = useQuery({ queryKey: ['navigation'], queryFn: () => get<Navigation>('/navigation'), staleTime: Infinity }).data
@@ -52,13 +52,36 @@ function Loaded({ id, prefs, save, demo, rev }: Props & { rev: Revision }) {
   }
   const writeGeneral = () => { setRight('drafts'); save({ right_open: true }) }
   const step = (by: number) => { if (!files?.length) return; const list = inTreeOrder(files), i = list.findIndex(f => f.path === tab?.path); openDiff(list[Math.max(0, Math.min(list.length - 1, i < 0 ? 0 : i + by))].path) }
+  const threads = useThreads(rev).data?.threads
+  /** The next file that is not viewed yet, after the one on screen, going round at the end. */
+  const unviewed = (by: number) => { const list = inTreeOrder(rev.files), n = list.length, from = list.findIndex(f => f.path === tab?.path); for (let k = 1; k <= n; k++) { const f = list[(((from < 0 && by < 0 ? 0 : from) + by * k) % n + n) % n]; if (!viewed.has(f.path)) { setCommit(null); openDiff(f.path, null); return } } }
+  const talk = useRef(-1)
+  const discussion = (by: number) => {
+    const order = new Map(inTreeOrder(rev.files).map((f, i) => [f.path, i])), open = (threads ?? []).filter(t => t.kind === 'inline' && !t.resolved).sort((a, b) => (order.get(a.path!) ?? 1e9) - (order.get(b.path!) ?? 1e9) || a.line! - b.line!)
+    if (!open.length) return
+    const t = open[talk.current = ((talk.current + by) % open.length + open.length) % open.length]
+    openDiff(t.path!, null); jumpTo(t.path!, { side: t.side!, line: t.line! })
+  }
+  const commands: Command[] = [
+    ['Open a file by name', 'Ctrl/Cmd + P', () => setDialog('quick')], ['Search all files', 'Ctrl/Cmd + Shift + F', () => { setLeft('search'); save({ left_open: true }) }],
+    ['Next file not yet viewed', 'u', () => unviewed(1)], ['Previous file not yet viewed', 'Shift + U', () => unviewed(-1)], ['Next open discussion', 'd', () => discussion(1)], ['Previous open discussion', 'Shift + D', () => discussion(-1)],
+    ['Next changed file', ']', () => step(1)], ['Previous changed file', '[', () => step(-1)],
+    ...(tab?.kind === 'diff' && !tab.commit ? [[viewed.has(tab.path) ? 'Mark this file not viewed' : 'Mark this file viewed', 'v', () => setViewed(tab.path, !viewed.has(tab.path))] as Command] : []),
+    ['Draft a comment on the selected lines', 'c', () => dispatchEvent(new Event('rw-draft'))], ['Write a general draft', '', writeGeneral], ['Show the overview', '', () => open({ kind: 'overview', path: '', commit: null })],
+    ['Check GitLab for changes', '', refresh], ['Layout: side by side', '', () => save({ layout: 'split' })], ['Layout: unified', '', () => save({ layout: 'unified' })], ['Layout: full file', '', () => save({ layout: 'file' })],
+    ['Theme: follow the system', '', () => save({ theme: 'system' })], ['Theme: light', '', () => save({ theme: 'light' })], ['Theme: dark', '', () => save({ theme: 'dark' })],
+    ['Larger code', '', () => save({ font_size: Math.min(22, prefs.font_size + 1) })], ['Smaller code', '', () => save({ font_size: Math.max(10, prefs.font_size - 1) })],
+    [prefs.left_open ? 'Hide the files panel' : 'Show the files panel', '', () => save({ left_open: !prefs.left_open })], [prefs.right_open ? 'Hide the review panel' : 'Show the review panel', '', () => save({ right_open: !prefs.right_open })],
+    ['Keyboard shortcuts', '?', () => setDialog('help')], ['Back to merge requests', '', () => { location.hash = '#/' }],
+  ]
   const keys = useRef<(e: KeyboardEvent) => void>(() => {})
   keys.current = e => {
     const mod = e.metaKey || e.ctrlKey, key = e.key.toLowerCase()
     if (mod && !e.shiftKey && key === 'p') { e.preventDefault(); e.stopPropagation(); setDialog('quick'); return }
+    if ((mod && e.shiftKey && key === 'p') || (key === 'f1' && !dialog)) { e.preventDefault(); e.stopPropagation(); setDialog('palette'); return }
     if (mod && e.shiftKey && key === 'f') { e.preventDefault(); e.stopPropagation(); setLeft('search'); save({ left_open: true }); return }
     if (mod || e.altKey || dialog || typing(e.target)) return
-    const run: Record<string, () => void> = { '[': () => step(-1), ']': () => step(1), '?': () => setDialog('help'), c: () => dispatchEvent(new Event('rw-draft')), v: () => { if (tab?.kind === 'diff' && !tab.commit) setViewed(tab.path, !viewed.has(tab.path)) } }
+    const run: Record<string, () => void> = { '[': () => step(-1), ']': () => step(1), '?': () => setDialog('help'), c: () => dispatchEvent(new Event('rw-draft')), u: () => unviewed(e.shiftKey ? -1 : 1), d: () => discussion(e.shiftKey ? -1 : 1), v: () => { if (tab?.kind === 'diff' && !tab.commit) setViewed(tab.path, !viewed.has(tab.path)) } }
     if (run[key]) { e.preventDefault(); run[key]() }
   }
   useEffect(() => { const f = (e: KeyboardEvent) => keys.current(e); addEventListener('keydown', f, true); return () => removeEventListener('keydown', f, true) }, [])
@@ -104,6 +127,7 @@ function Loaded({ id, prefs, save, demo, rev }: Props & { rev: Revision }) {
     {prefs.right_open ? <Divider flip label="Resize review panel" value={prefs.right} min={240} max={800} onChange={right => save({ right })} /> : <span />}
     {prefs.right_open && <ReviewPanel rev={rev} show={right} setShow={setRight} jump={(path, at) => { openDiff(path, null); jumpTo(path, at) }} />}
     {dialog === 'quick' && <QuickOpen id={id} changed={rev.files} close={() => setDialog(null)} open={(path, full) => full ? openFile(path) : openDiff(path, null)} />}
+    {dialog === 'palette' && <Palette commands={commands} close={() => setDialog(null)} />}
     {dialog === 'help' && <Help close={() => setDialog(null)} navigation={!!navigation?.enabled} />}
   </div>
 }

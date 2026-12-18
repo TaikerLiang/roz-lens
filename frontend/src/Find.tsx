@@ -60,7 +60,21 @@ export function QuickOpen({ id, changed, open, close }: { id: number; changed: C
   </dialog>
 }
 
-const KEYS = [['Ctrl/Cmd + P', 'Open a file by name'], ['Ctrl/Cmd + Shift + F', 'Search all files'], ['[ and ]', 'Previous and next changed file'], ['v', 'Mark the file viewed or not viewed'], ['c', 'Draft a comment on the selected lines'], ['?', 'Show this list']]
+export type Command = [name: string, keys: string, run: () => void]
+/** Every action by name, for the keyboard. */
+export function Palette({ commands, close }: { commands: Command[]; close: () => void }) {
+  const [text, setText] = useState(''), [at, setAt] = useState(0), dialog = useRef<HTMLDialogElement>(null)
+  useEffect(() => dialog.current?.showModal(), [])
+  const found = useMemo(() => { const want = text.toLowerCase().replace(/\s/g, ''); return want ? commands.map(c => [score(c[0], want), c] as const).filter(x => x[0] >= 0).sort((a, b) => b[0] - a[0]).map(x => x[1]) : commands }, [text, commands])
+  const pick = (c: Command) => { close(); c[2]() }
+  return <dialog ref={dialog} className="quick" onClose={close} aria-label="Commands">
+    <input role="combobox" aria-expanded aria-controls="palette-list" aria-activedescendant={found[at] && 'palette-' + at} aria-label="Command" placeholder="What do you want to do?" value={text} spellCheck={false} onChange={e => { setText(e.target.value); setAt(0) }}
+      onKeyDown={e => { const d = { ArrowDown: 1, ArrowUp: -1 }[e.key]; if (d) { e.preventDefault(); setAt(Math.max(0, Math.min(found.length - 1, at + d))) } if (e.key === 'Enter' && found[at]) { e.preventDefault(); pick(found[at]) } }} />
+    <ul id="palette-list" role="listbox">{found.map((c, i) => <li key={c[0]} id={'palette-' + i} role="option" aria-selected={i === at} ref={el => { if (i === at) el?.scrollIntoView({ block: 'nearest' }) }} onClick={() => pick(c)}><b>{c[0]}</b><span className="hint" />{c[1] && <kbd>{c[1]}</kbd>}</li>)}</ul>
+  </dialog>
+}
+
+const KEYS = [['Ctrl/Cmd + P', 'Open a file by name'], ['Ctrl/Cmd + Shift + P, or F1', 'Run any command by name'], ['Ctrl/Cmd + Shift + F', 'Search all files'], ['[ and ]', 'Previous and next changed file'], ['u and Shift + U', 'Next and previous file not yet viewed'], ['d and Shift + D', 'Next and previous open discussion'], ['v', 'Mark the file viewed or not viewed'], ['c', 'Draft a comment on the selected lines'], ['?', 'Show this list']]
 const NAV_KEYS = [['F12, or Ctrl/Cmd + click', 'Go to definition'], ['Shift + F12', 'Find references'], ['Shift + Alt + H', 'Find callers'], ['Hold the pointer over a name', 'Show its type and documentation']]
 export function Help({ close, navigation }: { close: () => void; navigation: boolean }) {
   const dialog = useRef<HTMLDialogElement>(null)
