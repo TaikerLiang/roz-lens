@@ -118,3 +118,16 @@ def test_local_addresses_bypass_the_proxy(demo, monkeypatch):
         monkeypatch.delenv(k, raising=False)
     monkeypatch.setenv("http_proxy", "http://127.0.0.1:9")
     assert ReadClient(demo.url, TOKEN).get("token_self")[0]["scopes"] == ["api"]
+
+
+def test_a_garbled_or_cut_reply_to_a_write_is_unconfirmed_not_refused(demo, monkeypatch):
+    """Regression: these errors are not OSError, so the draft went back to 'not sent' although GitLab may have stored the comment."""
+    import http.client
+
+    from review_workbench.gitlab import GitLabError, WriteClient
+    w = WriteClient(demo.url, TOKEN)
+    for error in (http.client.BadStatusLine("x"), http.client.IncompleteRead(b"{"), http.client.RemoteDisconnected("x")):
+        monkeypatch.setattr(w, "_open", lambda *a, error=error, **k: (_ for _ in ()).throw(error))
+        with pytest.raises(GitLabError) as e:
+            w.comment(PROJECT, 42, "text")
+        assert e.value.code == "write_unknown"

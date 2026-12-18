@@ -350,3 +350,13 @@ def test_comment_templates_are_validated(api):
     for bad in ([{"name": "", "body": "x"}], [{"name": "x", "body": ""}], [{"name": "x" * 61, "body": "x"}], [{"name": "x", "body": "x"}] * 31, "x"):
         assert api.put("/api/preferences", json={**prefs, "templates": bad}).status_code == 422
     assert api.get("/api/preferences").json() == good
+
+
+def test_viewed_mark_is_not_carried_when_a_file_cannot_be_compared(app, api, rev, monkeypatch):
+    """Regression: two failed lookups looked like two identical files."""
+    api.put(f"/api/revisions/{rev}/viewed", json={"path": "tools/reconcile.py", "viewed": True})
+    app.service.demo.v2 = True
+    from review_workbench import git
+    monkeypatch.setattr(git, "blob_id", lambda *a: None)
+    new = api.post("/api/open", json={"project": PROJECT, "iid": 42}).json()["latest"]
+    assert api.get(f"/api/revisions/{new}").json()["viewed"] == []

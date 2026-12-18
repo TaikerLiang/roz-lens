@@ -1,6 +1,7 @@
 """GitLab clients (AD-4). Callers name an operation; there is no method, path or URL parameter, so neither client can act
 as a proxy. ReadClient only reads. WriteClient is the only code that changes anything in GitLab, and only comments and
 discussions (AD-13, AD-14)."""
+import http.client
 import json
 import re
 import ssl
@@ -104,7 +105,7 @@ class ReadClient:
             raise GitLabError("tls_error" if isinstance(e.reason, ssl.SSLError) else "unreachable") from None
         except ssl.SSLError:
             raise GitLabError("tls_error") from None
-        except OSError:
+        except (OSError, http.client.HTTPException):  # includes a reply that was cut short or garbled
             raise GitLabError("unreachable") from None
         if len(body) > MAX_BODY:
             raise GitLabError("response_too_large")

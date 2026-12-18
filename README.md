@@ -33,7 +33,8 @@ With it on, in a Python or Java file: F12 or Ctrl/Cmd + click goes to the defini
 - A language server reads the code under review, so it only runs inside a sandbox: it can read a copy of one commit, write to its own folder, and reach no network. The app checks this at start. If the check fails, navigation stays off and the terminal says why.
 - macOS uses `sandbox-exec`. Ubuntu needs `bubblewrap` and a systemd user session, and **has not been verified yet**: run the M0.1 isolation suite on the company machine before relying on it.
 - Java needs an Eclipse JDT language server (`--java-server`), a Java installation new enough to run it (`--java-runtime`, default `JAVA_HOME`), and optionally the JDK your projects use (`--jdk`). None of these is downloaded by the app. Build files are never read, so types from libraries such as Spring are not resolved.
-- The first question in a project takes longer, because the server starts and reads the project. Servers stop after 15 minutes without use.
+- The first question in a project takes longer, because the server starts and reads the project. Holding the pointer over a name answers only once a server is running. Servers stop after 15 minutes without use.
+- A language server and its runtime must be installed in a folder of their own, not directly in your home folder.
 
 ## Back up and clean up
 ```sh

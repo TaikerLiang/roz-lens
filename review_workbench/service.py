@@ -185,7 +185,8 @@ class Service:
         was = {f["path"]: f for f in changed_files(old["repo"], old["base_sha"], old["head_sha"])} if marks else {}
 
         def same(f, o, side, sha, absent):
-            return f["status"] == absent or git.blob_id(new["repo"], old[sha], o[side]) == git.blob_id(new["repo"], new[sha], f[side])
+            was_id = git.blob_id(new["repo"], old[sha], o[side])  # None means it could not be read, which proves nothing
+            return f["status"] == absent or (was_id is not None and was_id == git.blob_id(new["repo"], new[sha], f[side]))
         keep = [f["path"] for f in changed_files(new["repo"], new["base_sha"], new["head_sha"]) if marks
                 if (o := was.get(f["path"])) and f["path"] in marks and (o["status"], o["old_path"]) == (f["status"], f["old_path"])
                 and same(f, o, "old_path", "base_sha", "added") and same(f, o, "new_path", "head_sha", "deleted")]
@@ -323,7 +324,7 @@ class Service:
         return dict(lines=lines, commits=found)
 
     def navigation(self):
-        return self.navigator.status() if self.navigator else dict(enabled=False, reason="Code navigation is turned off.", languages=[])
+        return self.navigator.status() if self.navigator else dict(enabled=False, reason="Code navigation is turned off.", languages=[], problems={})
 
     def navigate(self, rev_id, op, path=None, line=None, column=None, query=None, language=None):
         """One of a fixed list of questions about the code at this version, answered by a sandboxed language server."""
