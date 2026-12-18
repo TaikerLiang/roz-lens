@@ -314,9 +314,8 @@ def test_comments_show_in_a_single_commit(app, visit):
     assert drafts(app) == [(11, "drafted from the commit view")]
 
 
-def test_reply_goes_to_gitlab_only_after_confirming(app, visit):
-    page, answers = visit(app), [False, True]
-    page.on("dialog", lambda d: d.accept() if answers.pop(0) else d.dismiss())
+def test_reply_goes_to_gitlab_only_when_sent(app, visit):
+    page = visit(app)
     open_mr(page)
     page.get_by_role("button", name="PaymentService.java:60").click()
     card = page.locator(".inset .thread")
@@ -324,10 +323,7 @@ def test_reply_goes_to_gitlab_only_after_confirming(app, visit):
     card.get_by_label("Reply").fill("Added the key in the next commit.")
     page.get_by_role("tab", name="Overview").click()  # leaving the file keeps what was typed
     page.get_by_role("tab", name="PaymentService.java").click()
-    send = card.get_by_role("button", name="Send to GitLab")
-    send.click()  # declined
-    page.wait_for_timeout(300)
     assert {m for m, _ in app.service.demo.requests} == {"GET"} and card.get_by_label("Reply").input_value() == "Added the key in the next commit."
-    send.click()  # confirmed
+    card.get_by_role("button", name="Send to GitLab").click()
     card.locator(".note").get_by_text("Added the key in the next commit.").wait_for()
     assert sum(m == "POST" for m, _ in app.service.demo.requests) == 1 and not card.get_by_label("Reply").count()

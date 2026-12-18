@@ -11,12 +11,11 @@ export const useDrafts = (rev: Revision) => useQuery({ queryKey: ['drafts', rev.
 const lines = (a: number | null | undefined, b: number) => a && a !== b ? `lines ${a}–${b}` : `line ${b}`
 
 const replies = new Map<string, string>()            // unsent text, kept while the page is open
-/** Replying is the one thing this application sends to GitLab, and only after the user confirms. */
+/** Replying is the one thing this application sends to GitLab, and only when the user presses Send. */
 function Reply({ thread, rev }: { thread: Thread; rev: Revision }) {
   const key = rev.id + thread.id, client = useQueryClient(), [text, setText] = useState(replies.get(key)), [busy, setBusy] = useState(false), [error, setError] = useState<unknown>(null)
   const change = (t?: string) => { if (t === undefined) replies.delete(key); else replies.set(key, t); setText(t) }
   const send = async () => {
-    if (!confirm(`Post this reply to GitLab?\n\nEveryone who can see !${rev.mr.iid} will see it, under your name.`)) return
     setBusy(true); setError(null)
     try { await api('POST', `/revisions/${rev.id}/discussions/${thread.id}/reply`, { body: text }); change(undefined) } catch (e) { setError(e) }
     setBusy(false); client.invalidateQueries({ queryKey: ['discussions', rev.id] })
