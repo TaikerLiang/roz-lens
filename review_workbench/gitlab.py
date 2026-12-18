@@ -36,8 +36,7 @@ MESSAGES = {
     "unreachable": "GitLab could not be reached. Check your network connection.",
     "response_too_large": "GitLab's response was too large to handle safely.",
     "not_json": "The server's answer was not GitLab API data. Check the GitLab address.",
-    "token_not_read_only": "This token can write to GitLab. Create one with only the read_api scope.",
-    "token_missing_scope": "This token does not have the read_api scope.",
+    "token_missing_scope": "This token cannot read the GitLab API. Create one with the read_api scope.",
     "token_unverifiable": "This GitLab cannot confirm what the token is allowed to do, so it was refused.",
 }
 
@@ -123,7 +122,8 @@ class ReadClient:
         return out, False
 
     def verify_read_only(self):
-        """Fails closed (AD-12): a token is refused unless GitLab confirms that it can only read."""
+        """Fails closed (AD-12): a token is refused unless GitLab confirms that it may read the API. Broader tokens are accepted;
+        this client still has no way to write."""
         try:
             data, _ = self.get("token_self")
         except GitLabError as e:
@@ -133,9 +133,7 @@ class ReadClient:
         scopes = data.get("scopes") if isinstance(data, dict) else None
         if not isinstance(scopes, list) or not scopes or not all(isinstance(s, str) for s in scopes):
             raise GitLabError("token_unverifiable")
-        if not all(s.startswith("read_") for s in scopes):
-            raise GitLabError("token_not_read_only")
-        if "read_api" not in scopes:
+        if not {"read_api", "api"} & set(scopes):  # api includes read_api
             raise GitLabError("token_missing_scope")
 
 

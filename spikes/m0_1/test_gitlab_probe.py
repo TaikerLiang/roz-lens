@@ -79,8 +79,8 @@ def test_only_allowlisted_gets_are_sent(env):
     assert len(env.log) == n
 
 
-def test_broader_token_stops_immediately(env):
-    env.routes["/personal_access_tokens/self"]["scopes"] = ["api", "read_api"]; r = run(env); assert list(r) == ["token_scope", "stopped"] and r["token_scope"]["status"] == "FAIL" and len(env.log) == 1
+def test_token_without_read_api_stops_immediately(env):
+    env.routes["/personal_access_tokens/self"]["scopes"] = ["read_user", "write_repository"]; r = run(env); assert list(r) == ["token_scope", "stopped"] and r["token_scope"]["status"] == "FAIL" and len(env.log) == 1
 
 
 @pytest.mark.parametrize("reply", [404, 403, 401, 500, b"<html>", {}, dict(scopes=[]), dict(scopes=["read_user"]), dict(scopes=None), []])

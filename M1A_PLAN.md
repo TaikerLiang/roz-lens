@@ -18,7 +18,7 @@ for p in keyring; do python3.12 -m pip index versions "$p" | head -1; done
 |---|---|---|---|---|
 | M1a-1 | Project skeleton: lockfiles, FastAPI app, migrations, frontend build, test commands | FR-18 | Clean install from approved sources; build has no external assets | Package sources |
 | M1a-2 | Local security: session, Host/Origin/CSRF checks, content policy, redacted logs | §4 NFR | M0 API attack cases pass against the real app | 1 |
-| M1a-3 | Setup: GitLab address, token entry, repository list | FR-01, BR-13, AD-11 | Token refused if it has a write scope or its scopes cannot be verified (AD-12); secure store or memory only; no token in disk, logs, browser or arguments | 2 |
+| M1a-3 | Setup: GitLab address, token entry, repository list | FR-01, BR-13, AD-11 | Token refused if it lacks `read_api` or its scopes cannot be verified (AD-12); secure store or memory only; no token in disk, logs, browser or arguments | 2 |
 | M1a-4 | GitLab read client and fixture server | FR-01, FR-03, AD-4 | Named GETs only; pagination; 401, 403, 404, 429, timeout and redirect shown distinctly | 2 |
 | M1a-5 | Git store over SSH: bare repositories, pinned revisions, canonical map | FR-02, FR-05, BR-02, BR-03, AD-1, AD-3 | Fork MR and force-push fixtures; hostile repository cases; developer clone unchanged | 2 |
 | M1a-6 | MR opener, repository browser, overview | FR-01, FR-03 | Open by URL or list; metadata, commits and pipeline labelled with their revision | 3, 4 |

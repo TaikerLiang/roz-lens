@@ -124,8 +124,8 @@ def test_setup_with_a_real_style_server(tmp_path, app):
     with pytest.raises(AppError, match="Set the GitLab address first"):
         s.set_token("t" * 20, True)
     s.configure(demo.url, "gitlab.demo.example")
-    demo.overrides["/personal_access_tokens/self"] = {"scopes": ["api"]}
-    with pytest.raises(Exception, match="token_not_read_only"):
+    demo.overrides["/personal_access_tokens/self"] = {"scopes": ["read_user"]}
+    with pytest.raises(Exception, match="token_missing_scope"):
         s.set_token(TOKEN, True)
     assert not ring.kept and not s.status()["token"]
     del demo.overrides["/personal_access_tokens/self"]

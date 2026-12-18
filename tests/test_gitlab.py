@@ -1,4 +1,4 @@
-"""AD-4, AD-12: named reads only, tokens that can write or cannot be checked are refused, errors stay distinct."""
+"""AD-4, AD-12: named reads only, tokens that cannot be checked are refused, errors stay distinct."""
 import http.server
 import threading
 import time
@@ -42,8 +42,8 @@ def test_pages_are_joined(client, demo):
 
 
 @pytest.mark.parametrize("answer,code", [
-    ({"scopes": ["read_api"]}, None), ({"scopes": ["read_api", "read_repository"]}, None), ({"scopes": ["api"]}, "token_not_read_only"), ({"scopes": ["read_api", "write_repository"]}, "token_not_read_only"),
-    ({"scopes": ["read_api", "some_future_scope"]}, "token_not_read_only"), ({"scopes": ["read_user"]}, "token_missing_scope"), ({"scopes": []}, "token_unverifiable"), ({"scopes": "read_api"}, "token_unverifiable"), ({}, "token_unverifiable"), ([], "token_unverifiable"),
+    ({"scopes": ["read_api"]}, None), ({"scopes": ["read_api", "read_repository"]}, None), ({"scopes": ["api"]}, None), ({"scopes": ["read_api", "write_repository"]}, None),
+    ({"scopes": ["read_api", "some_future_scope"]}, None), ({"scopes": ["read_user"]}, "token_missing_scope"), ({"scopes": ["write_repository"]}, "token_missing_scope"), ({"scopes": []}, "token_unverifiable"), ({"scopes": "read_api"}, "token_unverifiable"), ({}, "token_unverifiable"), ([], "token_unverifiable"),
     (404, "token_unverifiable"), (403, "token_unverifiable"), (500, "token_unverifiable"), (401, "unauthorized"), (429, "rate_limited")])
 def test_token_check_fails_closed(app, api, answer, code):
     app.service.demo.overrides[SELF] = answer

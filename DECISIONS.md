@@ -43,7 +43,7 @@ All Q answers below were explicitly selected by product owner. Detailed implemen
 | AD-9 | Viewed/unviewed tracking moves from M2 to M1a. Transfer across revisions stays in M2 |
 | AD-10 | Word-level highlighting and collapsing unchanged code are backlog |
 | AD-11 | No plaintext token storage, including as a fallback |
-| AD-12 | Only tokens verified as read-only are accepted in M1a. If GitLab cannot report a token's scopes, refuse it and report the limitation |
+| AD-12 | A token is accepted when GitLab confirms it has `read_api` (or `api`, which includes it). Other scopes are allowed (owner decision 2026-12-18, replacing "read-only tokens only"). If GitLab cannot report a token's scopes, refuse it and report the limitation. M1a still contains no GitLab write code |
 
 Still pending: company registry confirmation, Ubuntu suite results, real GitLab results.
 

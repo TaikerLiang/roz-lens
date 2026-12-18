@@ -69,10 +69,10 @@ def probe(cl, project, iid, ssh=False, host="", ssh_command=SSH, _remote=None):
     rep = Report(); k = dict(project=project, iid=iid)
 
     def token():
-        t, _ = cl.get("token_self"); scopes = sorted(t.get("scopes", [])); extra = [s for s in scopes if not s.startswith("read_")]
-        return rep.add("token_scope", "FAIL" if extra or "read_api" not in scopes else "PASS", scopes=scopes, expires=bool(t.get("expires_at")))
-    if not rep.run("token_scope", token):      # policy: read-only tokens only; scopes that cannot be verified count as unsafe
-        rep.add("stopped", "FAIL", reason="token is not verifiably read-only; no further requests were made"); return rep
+        t, _ = cl.get("token_self"); scopes = sorted(t.get("scopes", []))
+        return rep.add("token_scope", "PASS" if {"read_api", "api"} & set(scopes) else "FAIL", scopes=scopes, expires=bool(t.get("expires_at")))
+    if not rep.run("token_scope", token):      # policy (AD-12): the token must verifiably have read_api; scopes that cannot be verified count as unsafe
+        rep.add("stopped", "FAIL", reason="token could not be verified to have read_api; no further requests were made"); return rep
 
     def version():
         try: v, _ = cl.get("metadata")
