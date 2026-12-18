@@ -174,7 +174,31 @@ class Service:
                          ON CONFLICT DO UPDATE SET opened_at=excluded.opened_at""", (self.instance, project, iid, newest, datetime.now(UTC).isoformat()))
             current = d.execute("SELECT revision_id FROM session WHERE instance=? AND project=? AND iid=?", ids[:3]).fetchone()[0]
             d.execute("INSERT INTO setting VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (f"latest:{self.instance}/{project}!{iid}", json.dumps(newest)))
+        if not latest and current != newest:
+            self._carry_viewed(current, newest)
         return dict(revision=current, latest=newest)
+
+    def _carry_viewed(self, old_id, new_id):
+        """A file keeps its viewed mark in a new version only if both sides of its diff are byte-for-byte the same."""
+        old, new = self._revision(old_id), self._revision(new_id)
+        marks = {v["path"] for v in self.db.all("SELECT path FROM viewed WHERE revision_id=?", old_id)}
+        was = {f["path"]: f for f in changed_files(old["repo"], old["base_sha"], old["head_sha"])} if marks else {}
+
+        def same(f, o, side, sha, absent):
+            return f["status"] == absent or git.blob_id(new["repo"], old[sha], o[side]) == git.blob_id(new["repo"], new[sha], f[side])
+        keep = [f["path"] for f in changed_files(new["repo"], new["base_sha"], new["head_sha"]) if marks
+                if (o := was.get(f["path"])) and f["path"] in marks and (o["status"], o["old_path"]) == (f["status"], f["old_path"])
+                and same(f, o, "old_path", "base_sha", "added") and same(f, o, "new_path", "head_sha", "deleted")]
+        with self.db.write() as c:
+            c.executemany("INSERT OR IGNORE INTO viewed VALUES(?,?)", [(new_id, p) for p in keep])
+
+    def remote(self, rev_id):
+        """Asks GitLab whether the merge request has moved past what is stored here. Changes nothing."""
+        r = self._revision(rev_id)
+        mr = self.client().get("mr", project=r["project"], iid=r["iid"])[0]
+        refs = mr.get("diff_refs") or {}
+        known = self._revision(self.setting(f"latest:{r['instance']}/{r['project']}!{r['iid']}"))
+        return dict(newer=any(refs.get(k) != known[k] for k in ("base_sha", "start_sha", "head_sha")), state=mr.get("state"))
 
     def use_revision(self, rev_id):
         r = self._revision(rev_id)
@@ -197,7 +221,7 @@ class Service:
         r = self._revision(rev_id)
         snap = json.loads(r["snapshot"])
         diffs = snap.pop("diffs")
-        all_revs = self.db.all("""SELECT r.id, r.version, r.head_sha, r.observed_at, (SELECT COUNT(*) FROM draft d WHERE d.revision_id=r.id) AS drafts
+        all_revs = self.db.all("""SELECT r.id, r.version, r.head_sha, r.base_sha, r.observed_at, (SELECT COUNT(*) FROM draft d WHERE d.revision_id=r.id) AS drafts
                                   FROM revision r WHERE instance=? AND project=? AND iid=? ORDER BY r.id""", r["instance"], r["project"], r["iid"])
         files = changed_files(r["repo"], r["base_sha"], r["head_sha"])
         return dict(id=r["id"], project=r["project"], mr=snap, base_sha=r["base_sha"], start_sha=r["start_sha"], head_sha=r["head_sha"], version=r["version"],
@@ -208,7 +232,12 @@ class Service:
     def _commit_range(self, r, commit):
         if commit is None:
             return r["base_sha"], r["head_sha"]
-        if commit not in {c["sha"] for c in commit_list(r["repo"], r["base_sha"], r["head_sha"])}:
+        if commit.startswith("since:"):  # everything that changed after an earlier version of this merge request
+            other = self.db.one("SELECT id FROM revision WHERE instance=? AND project=? AND iid=? AND head_sha=? AND id!=?", r["instance"], r["project"], r["iid"], commit[6:], r["id"])
+            if not other:
+                raise AppError(404, "not_found", "That version is not available.")
+            return commit[6:], r["head_sha"]
+        if not git.is_ancestor(r["repo"], commit, r["head_sha"]):
             raise AppError(404, "not_found", "That commit is not part of this revision.")
         return git.parent(r["repo"], commit), commit
 
@@ -263,7 +292,7 @@ class Service:
             canonical = d if commit is None and not ignore_whitespace else self._diff(r, path) if all(same.values()) else None
         except Unverified as e:
             return dict(file=f, unavailable=str(e))
-        reason = "Drafts are not available while viewing a single commit that shows this file differently from the whole merge request." if canonical is None else canonical.reason
+        reason = "Drafts are not available here, because this view shows the file differently from the whole merge request." if canonical is None else canonical.reason
         return dict(file=f, same=same, old_text=d.old_text, new_text=d.new_text, rows=[(x.kind, x.old, x.new) for x in d.rows], no_inline=reason,
                     anchors={s: ranges(v) for s, v in canonical.anchors.items()} if canonical else {"old": [], "new": []})
 
@@ -279,6 +308,19 @@ class Service:
         if len(raw) > 5 << 20:
             return dict(path=path, unavailable="This file is larger than 5 MB and is not shown.")
         return dict(path=path, text=re.sub(r"\r(?!\n)", "␍", git.text(raw)))
+
+    def history(self, rev_id, path):
+        r = self._revision(rev_id)
+        git.blob(r["repo"], r["head_sha"], path)
+        found, complete = git.history(r["repo"], r["head_sha"], path)
+        return dict(commits=found, complete=complete)
+
+    def blame(self, rev_id, path):
+        r = self._revision(rev_id)
+        if "unavailable" in (shown := self.file(rev_id, path)):
+            raise AppError(409, "unavailable", shown["unavailable"])
+        lines, found = git.blame(r["repo"], r["head_sha"], path)
+        return dict(lines=lines, commits=found)
 
     def search(self, rev_id, query, regex, case, glob):
         r = self._revision(rev_id)

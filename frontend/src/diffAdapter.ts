@@ -60,6 +60,8 @@ export interface DiffOptions {
   canAnchor?: (a: Anchor) => boolean
   onAnchor?: (a: Anchor, extend: boolean) => void
   onScroll?: () => void
+  /** Replaces the line numbers of the full-file layout: one label per line of the new side. */
+  gutter?: string[]
 }
 
 const splitLines = (t: string) => { const l = t.split('\n'); if (l.at(-1) === '') l.pop(); return l }
@@ -127,7 +129,7 @@ export function createDiffView(host: HTMLElement, opt: DiffOptions): DiffView {
       const gone = layout === 'file' && !n.length         // a deleted file has only an old side
       const shown = layout === 'unified' ? rows : rows.filter(r => gone ? r[1] !== null : r[2] !== null)
       const at = new Map(shown.map((r, i) => [r, i + 1])), width = String(Math.max(o.length, n.length)).length, pad = (v: number | null) => String(v ?? '').padStart(width, '\u2007')
-      add(pane(el, shown, shown.map(r => r[2] !== null ? n[r[2] - 1] : o[r[1]! - 1]), opt.label, layout === 'unified' ? { lineNumbersMinChars: 2 * width + 2, lineNumbers: i => { const r = shown[i - 1]; return r ? `${pad(r[1])} ${pad(r[2])}` : '' } } : {}), shown, r => at.get(r) ?? null)
+      add(pane(el, shown, shown.map(r => r[2] !== null ? n[r[2] - 1] : o[r[1]! - 1]), opt.label, layout === 'unified' ? { lineNumbersMinChars: 2 * width + 2, lineNumbers: i => { const r = shown[i - 1]; return r ? `${pad(r[1])} ${pad(r[2])}` : '' } } : opt.gutter ? { lineNumbersMinChars: Math.max(...opt.gutter.map(g => g.length), 4) + 1, lineNumbers: i => opt.gutter![(shown[i - 1]?.[2] ?? 0) - 1] ?? '' } : {}), shown, r => at.get(r) ?? null)
       visual = shown.map(r => [r, r])
     }
   } catch (e) { dispose(); throw e }

@@ -24,7 +24,8 @@ def test_revision_and_commit(api, rev):
     sha = r["commits"][-1]["sha"]
     files = [f["path"] for f in api.get(f"/api/revisions/{rev}/commit-files?commit={sha}").json()]
     assert len(files) == 3 and S not in files
-    assert api.get(f"/api/revisions/{rev}/commit-files?commit={r['base_sha']}").status_code == 404
+    assert api.get(f"/api/revisions/{rev}/commit-files?commit={'0' * 40}").status_code == 404
+    assert len(api.get(f"/api/revisions/{rev}/commit-files?commit={r['base_sha']}").json()) == 16  # any earlier commit of the branch can be read
     one = api.get(f"/api/revisions/{rev}/diff", params=dict(path=files[0], commit=sha)).json()
     whole = api.get(f"/api/revisions/{rev}/diff", params=dict(path=files[0])).json()
     assert one == whole and one["same"] == {"old": True, "new": True}  # only this commit touches the file, so it can be reviewed here
@@ -168,7 +169,7 @@ def test_commit_that_shows_a_file_differently(start):
         first, last = (next(x["sha"] for x in c.get(f"/api/revisions/{rev}").json()["commits"] if x["title"].startswith(t)) for t in ("Retry temporary", "Send an idempotency"))
         for sha, same in ((first, {"old": True, "new": False}), (last, {"old": False, "new": True})):
             d = c.get(f"/api/revisions/{rev}/diff", params=dict(path=S, commit=sha)).json()
-            assert d["same"] == same and "single commit" in d["no_inline"] and d["anchors"] == {"old": [], "new": []}
+            assert d["same"] == same and "Drafts are not available here" in d["no_inline"] and d["anchors"] == {"old": [], "new": []}
 
 
 T = "/projects/acme/payments/checkout-service/merge_requests/42/discussions/"
@@ -280,3 +281,47 @@ def test_read_only_token_cannot_write_anything(app, api, rev):
     answers = [api.post(f"/api/drafts/{one}/send"), api.put(base + "/resolved", json={"resolved": True}), api.patch(base + "/notes/501", json={"body": "x"}), api.delete(base + "/notes/501")]
     assert {(r.status_code, r.json()["error"]) for r in answers} == {(403, "gitlab_token_cannot_write")} and sent(app) == []
     assert [d["state"] for d in api.get(f"/api/revisions/{rev}/drafts").json()] == ["local"]
+
+
+def test_new_version_is_noticed_and_unchanged_files_stay_viewed(app, api, rev):
+    R = "tools/reconcile.py"
+    for path in (S, R):
+        api.put(f"/api/revisions/{rev}/viewed", json={"path": path, "viewed": True})
+    assert api.get(f"/api/revisions/{rev}/remote").json() == {"newer": False, "state": "opened"}
+    app.service.demo.v2 = True  # someone pushes a commit that changes PaymentService.java
+    before = api.get(f"/api/revisions/{rev}").json()
+    assert api.get(f"/api/revisions/{rev}/remote").json()["newer"] and api.get(f"/api/revisions/{rev}").json() == before  # noticing changes nothing
+    new = api.post("/api/open", json={"project": PROJECT, "iid": 42}).json()["latest"]
+    assert api.get(f"/api/revisions/{new}").json()["viewed"] == [R] and api.get(f"/api/revisions/{rev}").json()["viewed"] == sorted([S, R])
+    assert not api.get(f"/api/revisions/{rev}/remote").json()["newer"]
+    api.post("/api/open", json={"project": PROJECT, "iid": 42})
+    assert api.get(f"/api/revisions/{new}").json()["viewed"] == [R]
+
+
+def test_compare_with_an_earlier_version(start):
+    app = start()
+    with app.client() as c:
+        old = c.post("/api/open", json={"project": PROJECT, "iid": 42}).json()["revision"]
+        v1 = c.get(f"/api/revisions/{old}").json()["head_sha"]
+        app.service.demo.v2 = True
+        new = c.post("/api/open", json={"project": PROJECT, "iid": 42}).json()["latest"]
+        files = c.get(f"/api/revisions/{new}/commit-files", params={"commit": "since:" + v1}).json()
+        assert sorted(f["path"].split("/")[-1] for f in files) == ["CardGateway.java", "PaymentService.java"]
+        d = c.get(f"/api/revisions/{new}/diff", params={"path": S, "commit": "since:" + v1}).json()
+        assert d["same"] == {"old": False, "new": True} and sum(r[0] == "add" for r in d["rows"]) == 1
+        for bad in ("since:" + "0" * 40, "since:" + c.get(f"/api/revisions/{new}").json()["head_sha"]):
+            assert c.get(f"/api/revisions/{new}/commit-files", params={"commit": bad}).status_code == 404
+        assert c.get(f"/api/revisions/{old}/commit-files", params={"commit": "since:" + v1}).status_code == 404
+
+
+def test_history_and_blame(api, rev):
+    R = "tools/reconcile.py"
+    h = api.get(f"/api/revisions/{rev}/history", params={"path": R}).json()
+    assert [c["title"] for c in h["commits"]] == ["Ignore unsettled rows and subtract refunds in reconciliation", "Checkout service"] and h["complete"]
+    b = api.get(f"/api/revisions/{rev}/blame", params={"path": R}).json()
+    text = api.get(f"/api/revisions/{rev}/file", params={"path": R}).json()["text"]
+    assert len(b["lines"]) == text.count("\n") and [b["commits"][b["lines"][i]]["author"] for i in (0, 8)] == ["Mina Okafor", "Priya Raman"]
+    assert b["lines"][8] == h["commits"][0]["sha"] and b["commits"][b["lines"][0]]["title"] == "Checkout service"
+    for path, status in (("nope", 404), ("src/main/resources/logo.png", 409)):
+        assert api.get(f"/api/revisions/{rev}/blame", params={"path": path}).status_code == status
+    assert api.get(f"/api/revisions/{rev}/history", params={"path": "nope"}).status_code == 404

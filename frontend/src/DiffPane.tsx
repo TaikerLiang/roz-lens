@@ -1,10 +1,10 @@
 import { useQuery } from '@tanstack/react-query'
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { get, query, type Diff, type Layout, type Preferences, type Revision, type Row, type Side, type Tab } from './api'
+import { get, query, type Commit, type Diff, type Layout, type Preferences, type Revision, type Row, type Side, type Tab } from './api'
 import { createDiffView, languageOf, setTheme, type Anchor, type DiffOptions, type DiffView } from './diffAdapter'
 import { Composer, DraftCard, retarget, ThreadCard, useDrafts, useThreads, write, type At, type Target, type Writing } from './Review'
-import { Busy, Failure, short } from './ui'
+import { Busy, Failure, partial, short, when } from './ui'
 
 const darkMode = matchMedia('(prefers-color-scheme: dark)')
 const LAYOUTS: [Layout, string][] = [['split', 'Side by side'], ['unified', 'Unified'], ['file', 'Full file']]
@@ -23,7 +23,7 @@ function useView({ tab, prefs, jump, jumped, onTop }: Common, options: DiffOptio
     try { v = createDiffView(host.current, { ...options, canAnchor: a => !!latest.current?.canAnchor?.(a), onAnchor: (a, extend) => latest.current?.onAnchor?.(a, extend), onScroll: () => { clearTimeout(timer); timer = window.setTimeout(note, 400) } }) } catch (e) { setBroken((e as Error).message); return }
     setBroken(null); view.current = v; v.setTop(top.current); setMade(n => n + 1)
     return () => { clearTimeout(timer); note(); v.dispose(); view.current = null }
-  }, [options?.oldText, options?.newText, options?.rows, options?.layout, options?.fontSize])
+  }, [options?.oldText, options?.newText, options?.rows, options?.layout, options?.fontSize, options?.gutter])
   useEffect(() => {
     if (!jump || !view.current || jumped.current >= jump.n) return       // each jump happens once, then the reader is free to move
     if (view.current.reveal(jump.at)) view.current.highlight({ start: jump.at, end: jump.at }); else if (onMissing?.()) return
@@ -80,7 +80,7 @@ export function DiffPane(p: Common & { save: (p: Partial<Preferences>) => void; 
   const hidden = prefs.layout === 'file' && f?.status !== 'deleted' ? insets.filter(i => i.side === 'old').length : 0
 
   return <section className="pane-frame" aria-label={`Changes in ${tab.path}`}>
-    <div className="toolbar"><span className="path mono" title={tab.path}>{f?.status === 'renamed' && <span className="hint">{f.old_path} → </span>}<bdi>{tab.path}</bdi></span>{tab.commit && <span className="tag">Commit {short(tab.commit)}</span>}<span className="grow" />
+    <div className="toolbar"><span className="path mono" title={tab.path}>{f?.status === 'renamed' && <span className="hint">{f.old_path} → </span>}<bdi>{tab.path}</bdi></span>{tab.commit && <span className="tag">{partial(tab.commit)}</span>}<span className="grow" />
       {!tab.commit && <label className="check"><input type="checkbox" checked={p.viewed} onChange={e => p.setViewed(e.target.checked)} /> Viewed</label>}
       <label className="check"><input type="checkbox" checked={loose} onChange={e => setLoose(e.target.checked)} /> Ignore whitespace</label>
       <div className="segmented" role="radiogroup" aria-label="Layout">{LAYOUTS.map(([k, name]) => <button key={k} role="radio" aria-checked={prefs.layout === k} onClick={() => save({ layout: k })}>{name}</button>)}</div>
@@ -90,7 +90,7 @@ export function DiffPane(p: Common & { save: (p: Partial<Preferences>) => void; 
     {(d?.unavailable ?? broken) && <p className="notice">{d?.unavailable ?? broken}</p>}
     {d?.no_inline && <p className="notice">{d.no_inline}{!tab.commit && <> Comments on lines are off for this file.</>} <button onClick={p.writeGeneral}>Write a general draft</button></p>}
     {refused && !d?.no_inline && <p className="notice" role="alert">{refused} <button onClick={p.writeGeneral}>Write a general draft</button> <button onClick={() => setRefused(null)}>Dismiss</button></p>}
-    {!!elsewhere && <p className="notice">{elsewhere} {elsewhere === 1 ? 'comment is' : 'comments are'} on lines that this commit shows differently. <button onClick={p.openFull}>Show all changes to this file</button></p>}
+    {!!elsewhere && <p className="notice">{elsewhere} {elsewhere === 1 ? 'comment is' : 'comments are'} on lines that this view shows differently. <button onClick={p.openFull}>Show all changes to this file</button></p>}
     {!!hidden && <p className="notice">{hidden} {hidden === 1 ? 'comment is' : 'comments are'} on removed lines, which this layout does not show.</p>}
     {f && !d?.unavailable && d!.rows.every(r => r[0] === 'ctx') && <p className="notice">{loose ? 'Only whitespace changed.' : f.status === 'renamed' ? 'Renamed without other changes.' : 'No lines changed.'}</p>}
     <div ref={host} className="editor" />
@@ -98,13 +98,25 @@ export function DiffPane(p: Common & { save: (p: Partial<Preferences>) => void; 
   </section>
 }
 
-export function FilePane(p: Common) {
-  const { rev, tab, prefs } = p, file = useQuery({ queryKey: ['file', rev.id, tab.path], queryFn: () => get<{ text: string; unavailable?: string }>(`/revisions/${rev.id}/file` + query({ path: tab.path })) })
+export function FilePane(p: Common & { openCommit: (sha: string) => void }) {
+  const { rev, tab, prefs } = p, [blame, setBlame] = useState(false), [history, setHistory] = useState(false), file = useQuery({ queryKey: ['file', rev.id, tab.path], queryFn: () => get<{ text: string; unavailable?: string }>(`/revisions/${rev.id}/file` + query({ path: tab.path })) })
   const text = file.data?.text, rows = useRef<{ text: string; rows: Row[] } | null>(null)
   if (text !== undefined && rows.current?.text !== text) rows.current = { text, rows: Array.from({ length: text.split('\n').length - (text.endsWith('\n') || !text ? 1 : 0) }, (_, i): Row => ['ctx', i + 1, i + 1]) }
-  const { host, broken } = useView(p, text !== undefined ? { oldText: text, newText: text, rows: rows.current!.rows, language: languageOf(tab.path), layout: 'file', fontSize: prefs.font_size, label: tab.path } : null)
+  const blamed = useQuery({ queryKey: ['blame', rev.id, tab.path], enabled: blame, queryFn: () => get<{ lines: string[]; commits: Record<string, { author: string; time: number; title: string }> }>(`/revisions/${rev.id}/blame` + query({ path: tab.path })) })
+  const log = useQuery({ queryKey: ['history', rev.id, tab.path], enabled: history, queryFn: () => get<{ commits: Commit[]; complete: boolean }>(`/revisions/${rev.id}/history` + query({ path: tab.path })) })
+  // Blame is shown beside the line numbers: commit and author on the first line of each run.
+  const gutter = useMemo(() => {
+    const b = blame && blamed.data; if (!b) return undefined
+    const width = String(b.lines.length).length
+    return b.lines.map((sha, i) => ((sha === b.lines[i - 1] ? '' : `${short(sha)} ${b.commits[sha]?.author.slice(0, 14) ?? ''}`).padEnd(24) + String(i + 1).padStart(width)).replace(/ /g, '\u00a0'))
+  }, [blame, blamed.data])
+  const { host, broken } = useView(p, text !== undefined ? { oldText: text, newText: text, rows: rows.current!.rows, language: languageOf(tab.path), layout: 'file', fontSize: prefs.font_size, label: tab.path, gutter } : null)
   return <section className="pane-frame" aria-label={tab.path}>
-    <div className="toolbar"><span className="path mono"><bdi>{tab.path}</bdi></span><span className="hint">Whole file at this version</span></div>
+    <div className="toolbar"><span className="path mono"><bdi>{tab.path}</bdi></span><span className="hint">Whole file at this version</span><span className="grow" />
+      <button aria-pressed={blame} onClick={() => setBlame(!blame)}>Blame</button><button aria-pressed={history} onClick={() => setHistory(!history)}>History</button></div>
+    {blame && blamed.error && <Failure error={blamed.error} />}{blame && blamed.isLoading && <Busy>Loading blame…</Busy>}
+    {history && <div className="history">{log.error && <Failure error={log.error} />}{log.isLoading && <Busy>Loading history…</Busy>}
+      {log.data && <><ul className="cards">{log.data.commits.map(c => <li key={c.sha}><button onClick={() => p.openCommit(c.sha)}><b>{c.title}</b><span className="hint"><span className="mono">{short(c.sha)}</span> {c.author}, {when(c.date)}</span></button></li>)}</ul>{!log.data.complete && <p className="hint">Only the latest 200 commits are listed.</p>}</>}</div>}
     {file.error && <Failure error={file.error} retry={() => file.refetch()} />}{file.isPending && <Busy>Loading the file…</Busy>}{(file.data?.unavailable ?? broken) && <p className="notice">{file.data?.unavailable ?? broken}</p>}
     <div ref={host} className="editor" />
   </section>

@@ -8,7 +8,7 @@ export interface Tab { kind: 'overview' | 'diff' | 'file'; path: string; commit:
 export interface Revision {
   id: number; project: string; base_sha: string; start_sha: string; head_sha: string; version: number | null; latest: number; listed_by_gitlab: number
   mr: { iid: number; title: string; description: string | null; state: string; draft: boolean; source_branch: string; target_branch: string; web_url: string; created_at: string; updated_at: string; labels: string[]; author: Person; fork: boolean }
-  revisions: { id: number; version: number | null; head_sha: string; observed_at: string; drafts: number }[]
+  revisions: { id: number; version: number | null; head_sha: string; base_sha: string; observed_at: string; drafts: number }[]
   files: ChangedFile[]; commits: Commit[]; viewed: string[]; tabs: { tabs: Tab[]; active: number } | null
 }
 export interface Diff { file: ChangedFile; unavailable?: string; old_text: string; new_text: string; rows: Row[]; no_inline: string | null; same: Record<Side, boolean>; anchors: Record<Side, [number, number][]> }

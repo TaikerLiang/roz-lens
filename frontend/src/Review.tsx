@@ -6,7 +6,7 @@ import { Busy, Failure, short, when } from './ui'
 
 export interface At { side: Side; line: number }
 export interface Target { path: string; start: At; end: At }
-export const useThreads = (rev: Revision) => useQuery({ queryKey: ['discussions', rev.id], queryFn: () => get<{ threads: Thread[]; complete: boolean; can_reply: boolean }>(`/revisions/${rev.id}/discussions`) })
+export const useThreads = (rev: Revision) => useQuery({ queryKey: ['discussions', rev.id], queryFn: () => get<{ threads: Thread[]; complete: boolean; can_reply: boolean }>(`/revisions/${rev.id}/discussions`), refetchInterval: 60_000 })
 export const useDrafts = (rev: Revision) => useQuery({ queryKey: ['drafts', rev.id], queryFn: () => get<Draft[]>(`/revisions/${rev.id}/drafts`) })
 const lines = (a: number | null | undefined, b: number) => a && a !== b ? `lines ${a}–${b}` : `line ${b}`
 

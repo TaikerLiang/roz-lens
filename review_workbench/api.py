@@ -21,7 +21,7 @@ HEADERS = {"Content-Security-Policy": CSP, "X-Content-Type-Options": "nosniff", 
 ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
 Path1 = Annotated[str, Query(min_length=1, max_length=4096)]
 Text = Annotated[str, Field(min_length=1, max_length=100_000, pattern=r"\S")]
-Commit = Annotated[str | None, Query(pattern=r"^[0-9a-f]{40}$")]
+Commit = Annotated[str | None, Query(pattern=r"^(since:)?[0-9a-f]{40}$")]  # one commit, or everything since an earlier version
 Discussion = Annotated[str, FastPath(pattern=r"^[0-9a-f]{40}$")]
 
 
@@ -40,7 +40,7 @@ class NewDraft(BaseModel):
 class Tab(BaseModel):
     kind: Literal["overview", "diff", "file"]
     path: str = Field("", max_length=4096)
-    commit: str | None = Field(None, pattern=r"^[0-9a-f]{40}$")
+    commit: str | None = Field(None, pattern=r"^(since:)?[0-9a-f]{40}$")
     top: int = Field(1, ge=1)
 
 
@@ -214,12 +214,16 @@ def create_app(service: Service, port: int, announce, static: Path | None = None
     def revision(rev: int):
         return s.revision(rev)
 
+    @app.get("/api/revisions/{rev}/remote")
+    def remote(rev: int):
+        return s.remote(rev)
+
     @app.put("/api/revisions/{rev}/current", status_code=204)
     def use_revision(rev: int):
         s.use_revision(rev)
 
     @app.get("/api/revisions/{rev}/commit-files")
-    def commit_files(rev: int, commit: Annotated[str, Query(pattern=r"^[0-9a-f]{40}$")]):
+    def commit_files(rev: int, commit: Annotated[str, Query(pattern=r"^(since:)?[0-9a-f]{40}$")]):
         return s.commit_files(rev, commit)
 
     @app.get("/api/revisions/{rev}/diff")
@@ -233,6 +237,14 @@ def create_app(service: Service, port: int, announce, static: Path | None = None
     @app.get("/api/revisions/{rev}/file")
     def file(rev: int, path: Path1):
         return s.file(rev, path)
+
+    @app.get("/api/revisions/{rev}/history")
+    def history(rev: int, path: Path1):
+        return s.history(rev, path)
+
+    @app.get("/api/revisions/{rev}/blame")
+    def blame(rev: int, path: Path1):
+        return s.blame(rev, path)
 
     @app.get("/api/revisions/{rev}/search")
     def search(rev: int, q: Annotated[str, Query(min_length=1, max_length=1000, pattern=r"^[^\n\x00]+$")], regex: bool = False, case: bool = False, glob: Annotated[str, Query(max_length=500, pattern=r"^[^\n\x00]*$")] = ""):

@@ -9,6 +9,7 @@ from .api import create_app
 from .credentials import TokenStore, secure_backend
 from .db import Database
 from .git import GitStore
+from .maintenance import backup, cleanup, exclusive
 from .service import Service
 
 STATIC = Path(__file__).resolve().parent.parent / "frontend" / "dist"
@@ -38,7 +39,21 @@ def main():
     p.add_argument("--port", type=int, default=8765)
     p.add_argument("--home", type=Path, default=Path.home() / ".review-workbench", help="where drafts and repositories are kept")
     p.add_argument("--ca-file", help="company CA certificate, if GitLab needs one")
+    p.add_argument("--backup", type=Path, metavar="FILE", help="copy drafts, progress and settings to FILE, then exit")
+    p.add_argument("--cleanup", action="store_true", help="show which downloaded repositories can be deleted, then exit")
+    p.add_argument("--older-than", type=int, metavar="DAYS", help="with --cleanup: also repositories not opened for this many days")
+    p.add_argument("--yes", action="store_true", help="with --cleanup: delete what was shown")
     a = p.parse_args()
+    demo, home = a.demo or a.demo_new_revision, a.home.expanduser()
+    data = home / "demo" if demo else home
+    if a.backup or a.cleanup:
+        if not (data / "review.db").exists():
+            raise SystemExit(f"There is no Review Workbench data in {data}.")
+        if a.backup:
+            backup(data / "review.db", a.backup.expanduser())
+            return print(f"Saved to {a.backup}. It holds drafts, progress and settings, and no token.")
+        with exclusive(data):
+            return cleanup(Database(data / "review.db"), GitStore(data / "repositories"), a.older_than, a.yes)
     if not (STATIC / "index.html").exists():
         raise SystemExit("The interface has not been built yet. See 'Set up' in README.md.")
     sock = socket.socket()
@@ -47,8 +62,13 @@ def main():
         sock.bind(("127.0.0.1", a.port))
     except OSError:
         raise SystemExit(f"Port {a.port} is already in use. Try --port {a.port + 1}.") from None
-    demo = a.demo or a.demo_new_revision
-    service = build(a.home.expanduser(), demo, a.demo_new_revision, a.ca_file)
+    data.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with exclusive(data):
+        serve(a, sock, demo, home)
+
+
+def serve(a, sock, demo, home):
+    service = build(home, demo, a.demo_new_revision, a.ca_file)
     print(f"\n  Review Workbench{' (demo data)' if demo else ''}\n  Open  http://127.0.0.1:{a.port}\n", flush=True)
     app = create_app(service, a.port, lambda code: print(f"  Access code: {code[:4]}-{code[4:]}  (works once)", flush=True), STATIC)
     uvicorn.Server(uvicorn.Config(app, log_level="warning", access_log=False, server_header=False, timeout_graceful_shutdown=2)).run(sockets=[sock])

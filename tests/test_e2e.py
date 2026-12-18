@@ -145,7 +145,7 @@ def test_new_version_and_commits(start, visit):
     tree = page.get_by_role("tree", name="Changed files")
     tree.get_by_role("treeitem", name="CardGateway.java").wait_for()
     open_file(page, "PaymentService.java")  # also changed by an earlier commit
-    page.get_by_text("not available while viewing a single commit").wait_for()
+    page.get_by_text("Drafts are not available here").wait_for()
 
 
 def test_whitespace_keyboard_and_dialogs(app, visit):
@@ -355,3 +355,45 @@ def test_send_a_draft_then_resolve_edit_and_delete(app, visit):
     mine.get_by_role("button", name="Delete").click()
     mine.wait_for(state="hidden")
     assert [m for m, _ in app.service.demo.requests if m != "GET"] == ["POST", "PUT", "PUT", "POST", "DELETE"]
+
+
+def test_new_version_appears_without_reloading(app, visit):
+    page = visit(app)
+    page.clock.install()
+    open_mr(page)
+    open_file(page, "reconcile.py")
+    page.keyboard.press("v")
+    app.service.demo.v2 = True
+    page.clock.fast_forward(61_000)
+    page.get_by_role("button", name="Fetch the new version").click()
+    assert page.locator(".tab.selected").inner_text().startswith("reconcile.py")  # the reader was not moved
+    page.get_by_role("button", name="Open version 2").click()
+    page.get_by_text("1 of 14 viewed").wait_for()
+
+
+def test_compare_versions_blame_and_history(start, visit):
+    a = start()
+    with a.client() as c:
+        c.post("/api/open", json={"project": PROJECT, "iid": 42})
+    a.stop()
+    page = visit(start(new_revision=True))
+    open_mr(page)
+    page.get_by_role("button", name="Open version 2").click()
+    page.get_by_text("Commits (5)").wait_for()
+    page.get_by_label("Show changes from").select_option(label="Since version 1")
+    tree = page.get_by_role("tree", name="Changed files")
+    tree.get_by_role("treeitem", name="CardGateway.java").wait_for()
+    assert tree.get_by_role("treeitem").filter(has_text=".").count() == 2
+    open_file(page, "CardGateway.java")
+    assert page.locator(".toolbar .tag").inner_text().startswith("Since ") and page.locator(".pane[data-side=new] .row-add").count() > 0
+    page.get_by_role("tab", name="All files").click()
+    page.keyboard.press("Control+p")
+    page.keyboard.type("reconc")
+    page.keyboard.press("Control+Enter")  # the whole file
+    page.get_by_role("button", name="Blame").click()
+    page.locator(".line-numbers").filter(has_text="Priya Raman").first.wait_for()
+    assert page.locator(".line-numbers").filter(has_text="Mina Okafor").count() < 6  # named once per run of lines, not on every line
+    page.get_by_role("button", name="History").click()
+    page.get_by_role("button", name="Checkout service").click()
+    page.locator(".toolbar .tag", has_text="Commit ").wait_for()
+    page.locator(".pane[data-side=new] .row-add").first.wait_for()

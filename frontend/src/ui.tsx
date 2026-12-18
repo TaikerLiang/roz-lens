@@ -6,6 +6,8 @@ export const Failure = ({ error, retry }: { error: unknown; retry?: () => void }
 )
 export const Busy = ({ children }: { children: ReactNode }) => <p className="busy" role="status">{children}</p>
 export const short = (sha: string) => sha.slice(0, 8)
+/** Names a partial view: one commit, or everything since an earlier version. */
+export const partial = (commit: string) => commit.startsWith('since:') ? `Since ${short(commit.slice(6))}` : `Commit ${short(commit)}`
 export const when = (iso: string) => new Date(iso).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
 export const isCode = (e: unknown, code: string) => e instanceof ApiError && e.code === code
 

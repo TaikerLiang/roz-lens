@@ -6,7 +6,7 @@ import { Help, QuickOpen, SearchPanel, type Search } from './Find'
 import { Overview } from './Overview'
 import { ReviewPanel, type At } from './Review'
 import { inTreeOrder, Tree } from './Tree'
-import { Busy, Failure, short } from './ui'
+import { Busy, Failure, partial, short } from './ui'
 
 const same = (a: Tab, b: Tab) => a.kind === b.kind && a.path === b.path && a.commit === b.commit
 const MARK = { added: 'A', deleted: 'D', renamed: 'R', modified: 'M' }
@@ -25,8 +25,11 @@ function Loaded({ id, prefs, save, demo, rev }: Props & { rev: Revision }) {
   const [{ tabs, active }, setTabs] = useState<{ tabs: Tab[]; active: number }>(() => rev.tabs ?? { tabs: [{ kind: 'overview', path: '', commit: null, top: 1 }], active: 0 })
   const [left, setLeft] = useState<'changes' | 'files' | 'search'>('changes'), [right, setRight] = useState<'discussions' | 'drafts'>('discussions'), [commit, setCommit] = useState<string | null>(null)
   const [search, setSearch] = useState<Search>({ q: '', regex: false, case: false, glob: '' }), [dialog, setDialog] = useState<'quick' | 'help' | null>(null), [jump, setJump] = useState<Jump | null>(null), jumped = useRef(0), [error, setError] = useState<unknown>(null), [refreshing, setRefreshing] = useState(false)
+  // Looks for a newer version once a minute while the page is visible. It never changes what is on screen.
+  const remote = useQuery({ queryKey: ['remote', id], queryFn: () => get<{ newer: boolean }>(`/revisions/${id}/remote`), refetchInterval: 60_000, staleTime: 0 })
   const tree = useQuery({ queryKey: ['tree', id], queryFn: () => get<{ path: string; kind: string }[]>(`/revisions/${id}/tree`), enabled: left === 'files' })
   const inCommit = useQuery({ queryKey: ['commit-files', id, commit], queryFn: () => get<ChangedFile[]>(`/revisions/${id}/commit-files` + query({ commit })), enabled: !!commit })
+  const earlier = rev.revisions.filter(r => r.id < id && r.head_sha !== rev.head_sha)
   const files = commit ? inCommit.data : rev.files, tab = tabs[active] as Tab | undefined, viewed = new Set(rev.viewed), newest = rev.revisions.find(r => r.id === rev.latest)
   useEffect(() => { document.title = `!${rev.mr.iid} ${rev.mr.title}` }, [rev])
 
@@ -44,7 +47,7 @@ function Loaded({ id, prefs, save, demo, rev }: Props & { rev: Revision }) {
   const showRevision = async (to: number) => { try { await api('PUT', `/revisions/${to}/current`); client.removeQueries({ queryKey: ['revision', to] }); location.hash = `#/r/${to}` } catch (e) { setError(e) } }
   const refresh = async () => {
     setRefreshing(true); setError(null)
-    try { await api('POST', '/open', { project: rev.project, iid: rev.mr.iid }); await client.invalidateQueries({ predicate: q => ['revision', 'discussions', 'pipelines'].includes(q.queryKey[0] as string) }) } catch (e) { setError(e) } finally { setRefreshing(false) }
+    try { await api('POST', '/open', { project: rev.project, iid: rev.mr.iid }); await client.invalidateQueries({ predicate: q => ['revision', 'discussions', 'pipelines', 'remote'].includes(q.queryKey[0] as string) }) } catch (e) { setError(e) } finally { setRefreshing(false) }
   }
   const writeGeneral = () => { setRight('drafts'); save({ right_open: true }) }
   const step = (by: number) => { if (!files?.length) return; const list = inTreeOrder(files), i = list.findIndex(f => f.path === tab?.path); openDiff(list[Math.max(0, Math.min(list.length - 1, i < 0 ? 0 : i + by))].path) }
@@ -73,7 +76,8 @@ function Loaded({ id, prefs, save, demo, rev }: Props & { rev: Revision }) {
     </header>
     <nav className="side" aria-label="Files">{prefs.left_open && <>
       <div className="switch" role="tablist">{([['changes', `Changes (${rev.files.length})`], ['files', 'All files'], ['search', 'Search']] as const).map(([k, name]) => <button key={k} role="tab" aria-selected={left === k} onClick={() => setLeft(k)}>{name}</button>)}</div>
-      {left === 'changes' && <div className="filter"><select aria-label="Show changes from" value={commit ?? ''} onChange={e => setCommit(e.target.value || null)}><option value="">All commits</option>{rev.commits.map(c => <option key={c.sha} value={c.sha}>{short(c.sha)} {c.title}</option>)}</select>
+      {left === 'changes' && <div className="filter"><select aria-label="Show changes from" value={commit ?? ''} onChange={e => setCommit(e.target.value || null)}><option value="">All commits</option>{!!earlier.length && <optgroup label="Only what changed">{earlier.map(r => <option key={r.id} value={'since:' + r.head_sha}>Since {r.version ? `version ${r.version}` : short(r.head_sha)}</option>)}</optgroup>}<optgroup label="One commit">{rev.commits.map(c => <option key={c.sha} value={c.sha}>{short(c.sha)} {c.title}</option>)}</optgroup></select>
+        {earlier.some(r => 'since:' + r.head_sha === commit && r.base_sha !== rev.base_sha) && <p className="hint">The branch was rebased in between, so this also shows changes that came from the target branch.</p>}
         {!commit && <div className="progress"><progress aria-label="Files viewed" max={rev.files.length || 1} value={viewed.size} /><span className="hint">{viewed.size} of {rev.files.length} viewed</span></div>}</div>}
       <div className="scroll">
         {left === 'changes' && (inCommit.error && commit ? <Failure error={inCommit.error} /> : files ? <Tree items={files} label="Changed files" startOpen selected={tab?.kind === 'diff' && tab.commit === commit ? tab.path : undefined} onOpen={f => openDiff(f.path)} extra={f => <><Stats f={f} />{!commit && <input type="checkbox" aria-label={`Viewed ${f.path}`} title="Viewed" checked={viewed.has(f.path)} onChange={e => setViewed(f.path, e.target.checked)} />}</>} /> : <Busy>Loading files…</Busy>)}
@@ -83,16 +87,17 @@ function Loaded({ id, prefs, save, demo, rev }: Props & { rev: Revision }) {
     </nav>
     {prefs.left_open ? <Divider label="Resize file list" value={prefs.left} min={180} max={700} onChange={left => save({ left })} /> : <span />}
     <main className="centre">
-      {newest && rev.latest !== id && <p className="notice">A different version is now the latest. Drafts and viewed marks stay with the version you made them on. <button onClick={() => showRevision(rev.latest)}>Open {newest.version ? `version ${newest.version}` : short(newest.head_sha)}</button></p>}
+      {remote.data?.newer && <p className="notice" role="status">The merge request has changed in GitLab. <button onClick={refresh} disabled={refreshing}>{refreshing ? 'Fetching…' : 'Fetch the new version'}</button></p>}
+      {newest && rev.latest !== id && <p className="notice">A different version is now the latest. Drafts stay with the version they were written on; files that did not change keep their viewed mark. <button onClick={() => showRevision(rev.latest)}>Open {newest.version ? `version ${newest.version}` : short(newest.head_sha)}</button></p>}
       {!!error && <Failure error={error} retry={() => setError(null)} />}
       <div className="tabs" role="tablist" aria-label="Open files">{tabs.map((t, i) => <div key={t.kind + t.path + t.commit} className={'tab' + (i === active ? ' selected' : '')}>
-        <button role="tab" aria-selected={i === active} title={t.path || 'Overview'} onClick={() => setTabs(s => ({ ...s, active: i }))} onAuxClick={e => e.button === 1 && close(i)}>{t.kind === 'overview' ? 'Overview' : t.path.split('/').pop()}{t.kind === 'file' && <span className="hint"> file</span>}{t.commit && <span className="hint"> {short(t.commit)}</span>}</button>
+        <button role="tab" aria-selected={i === active} title={t.path || 'Overview'} onClick={() => setTabs(s => ({ ...s, active: i }))} onAuxClick={e => e.button === 1 && close(i)}>{t.kind === 'overview' ? 'Overview' : t.path.split('/').pop()}{t.kind === 'file' && <span className="hint"> file</span>}{t.commit && <span className="hint"> {partial(t.commit).toLowerCase().replace('commit ', '')}</span>}</button>
         <button className="quiet" aria-label={`Close ${t.path || 'overview'}`} onClick={() => close(i)}>×</button></div>)}
         {!tabs.some(t => t.kind === 'overview') && <button className="quiet" onClick={() => open({ kind: 'overview', path: '', commit: null })}>Overview</button>}</div>
       {!tab && <p className="empty hint">Choose a file on the left.</p>}
       {tab?.kind === 'overview' && <Overview rev={rev} showCommit={sha => { setCommit(sha); setLeft('changes'); save({ left_open: true }) }} />}
       {tab?.kind === 'diff' && <DiffPane key={key} {...pane!} save={save} openFile={openFile} openFull={() => openDiff(tab.path, null)} viewed={viewed.has(tab.path)} setViewed={on => setViewed(tab.path, on)} writeGeneral={writeGeneral} />}
-      {tab?.kind === 'file' && <FilePane key={key} {...pane!} />}
+      {tab?.kind === 'file' && <FilePane key={key} {...pane!} openCommit={sha => open({ kind: 'diff', path: tab.path, commit: sha })} />}
     </main>
     {prefs.right_open ? <Divider flip label="Resize review panel" value={prefs.right} min={240} max={800} onChange={right => save({ right })} /> : <span />}
     {prefs.right_open && <ReviewPanel rev={rev} show={right} setShow={setRight} jump={(path, at) => { openDiff(path, null); jumpTo(path, at) }} />}

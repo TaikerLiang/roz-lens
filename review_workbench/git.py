@@ -147,10 +147,43 @@ def files(repo, base, head):
     return list(out.values())
 
 
-def commits(repo, base, head):
-    raw = text(run(repo, "log", "--format=%H%x1f%an%x1f%aI%x1f%s%x1f%b%x1e", f"{base}..{head}", "--"))
+def _log(repo, *args):
+    raw = text(run(repo, "log", "--format=%H%x1f%an%x1f%aI%x1f%s%x1f%b%x1e", *args))
     keys = ("sha", "author", "date", "title", "body")
     return [dict(zip(keys, (p.strip() for p in c.split("\x1f")))) for c in raw.split("\x1e") if c.strip()]
+
+
+def commits(repo, base, head):
+    return _log(repo, f"{base}..{head}", "--")
+
+
+def history(repo, sha, path, limit=200):
+    """Commits that changed one file, newest first. Returns (commits, complete)."""
+    found = _log(repo, "-n", str(limit + 1), sha, "--", ":(literal)" + path)
+    return found[:limit], len(found) <= limit
+
+
+def is_ancestor(repo, commit, head):
+    try:
+        run(repo, "merge-base", "--is-ancestor", commit, head)
+        return True
+    except GitError:
+        return False
+
+
+def blame(repo, sha, path):
+    """Who last changed each line. Returns (sha per line, {sha: author, date, title})."""
+    lines, seen, current = [], {}, None
+    for raw in run(repo, "blame", "--porcelain", sha, "--", path).split(b"\n"):
+        if raw.startswith(b"\t"):
+            lines.append(current)
+        elif SHA.fullmatch(text(raw[:40])) and raw[40:41] == b" ":
+            current = text(raw[:40])
+            seen.setdefault(current, {})
+        elif current and raw.split(b" ")[0] in (b"author", b"author-time", b"summary"):
+            key, _, value = raw.partition(b" ")
+            seen[current][text(key)] = text(value)
+    return lines, {k: dict(author=v.get("author", ""), time=int(v.get("author-time", 0)), title=v.get("summary", "")) for k, v in seen.items()}
 
 
 def parent(repo, sha):

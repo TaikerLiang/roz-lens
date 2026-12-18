@@ -23,6 +23,14 @@ Use `requirements.lock` rather than `uv sync` with a mirror: `uv.lock` records t
 ```
 Open the address it prints and enter the access code from the terminal. Data is kept in `~/.review-workbench` (change with `--home`).
 
+## Back up and clean up
+```sh
+./workbench --backup ~/review-backup.db      # drafts, progress and settings; safe while the app runs; holds no token
+./workbench --cleanup                        # shows which downloaded repositories could be deleted
+./workbench --cleanup --older-than 60 --yes  # deletes them; stop the app first
+```
+Cleanup only removes downloaded repositories. Drafts, viewed marks and settings are never removed, and a repository with drafts written on it is kept. To restore a backup, stop the app and copy the file to `~/.review-workbench/review.db`.
+
 ## Test
 ```sh
 .venv/bin/python -m pytest
