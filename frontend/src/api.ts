@@ -20,7 +20,7 @@ export interface Note { id: number; mine: boolean; author: Person; created_at: s
 export interface Thread { id: string; kind: 'general' | 'inline' | 'outdated' | 'unplaced'; path?: string; line?: number; side?: Side; start_line?: number | null; resolvable: boolean; resolved: boolean; notes: Note[] }
 export interface Navigation { enabled: boolean; reason: string | null; languages: string[] }
 export interface Place { path: string; line: number; column: number; text: string; name?: string }
-export interface Places { places: Place[]; outside: number }
+export interface Places { places: Place[]; total: number; outside: number }
 export interface CodeSymbol extends Place { kind: string; container?: string; depth?: number }
 /** The language whose server can answer questions about this file, if navigation is on for it. */
 export const languageFor = (path: string, nav?: Navigation) => { const l = /\.pyi?$/i.test(path) ? 'python' : /\.java$/i.test(path) ? 'java' : ''; return nav?.languages.includes(l) ? l : null }

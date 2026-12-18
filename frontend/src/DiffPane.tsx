@@ -14,7 +14,7 @@ interface Common { rev: Revision; tab: Tab; prefs: Preferences; jump: Jump | nul
 const TITLES = { definition: 'Definition', references: 'References', callers: 'Callers' }
 /** Questions to the language server about the new side of one file, and the list of answers. */
 function useNav({ rev, tab, navigation, goto }: Common, on = true) {
-  const [found, setFound] = useState<{ title: string; busy?: boolean; error?: unknown; places?: Place[]; outside?: number } | null>(null), asked = useRef(0), language = on ? languageFor(tab.path, navigation) : null
+  const [found, setFound] = useState<{ title: string; busy?: boolean; error?: unknown; places?: Place[]; total?: number; outside?: number } | null>(null), asked = useRef(0), language = on ? languageFor(tab.path, navigation) : null
   const nav = useMemo(() => {
     if (!language) return undefined
     const url = (op: string, line: number, column: number) => `/revisions/${rev.id}/navigate/${op}` + query({ path: tab.path, line: String(line), column: String(column) })
@@ -31,7 +31,7 @@ function useNav({ rev, tab, navigation, goto }: Common, on = true) {
     }
   }, [language, rev.id, tab.path])
   const panel = found && <div className="history" role="region" aria-label={found.title}>
-    <div className="inline"><b>{found.title}</b>{found.places && <span className="hint">{found.places.length} in this project</span>}<span className="grow" /><button onClick={() => { asked.current++; setFound(null) }}>Close</button></div>
+    <div className="inline"><b>{found.title}</b>{found.places && <span className="hint">{found.total! > found.places.length ? `First ${found.places.length} of ${found.total}` : found.places.length} in this project</span>}<span className="grow" /><button onClick={() => { asked.current++; setFound(null) }}>Close</button></div>
     {found.busy && <Busy>Asking the {language} language server. The first question takes longer.</Busy>}{!!found.error && <Failure error={found.error} />}
     {found.places && !found.places.length && !found.outside && <p className="hint">Nothing found.</p>}
     {!!found.outside && <p className="hint">{found.outside} {found.outside === 1 ? 'is' : 'are'} outside this project, in a library, and cannot be opened.</p>}

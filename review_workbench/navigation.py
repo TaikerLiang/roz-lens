@@ -257,4 +257,4 @@ class Navigator:
             r = c.request("textDocument/" + op, {**at, **({"context": {"includeDeclaration": False}} if op == "references" else {})})
             places = [(x.get("uri") or x["targetUri"], (x.get("range") or x["targetSelectionRange"])["start"], None) for x in (r if isinstance(r, list) else [r] if r else [])]
         inside = [dict(name=name, **p) if name else p for uri, start, name in places if (p := s.place(uri, start))]
-        return dict(places=sorted(inside, key=lambda p: (p["path"], p["line"]))[:MAX_RESULTS], outside=len(places) - len(inside))
+        return dict(places=sorted(inside, key=lambda p: (p["path"], p["line"]))[:MAX_RESULTS], total=len(inside), outside=len(places) - len(inside))

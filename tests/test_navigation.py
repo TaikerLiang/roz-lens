@@ -68,7 +68,7 @@ def finish(n, work, marker, source, before):
     assert not marker.exists() and {str(p) for p in source.rglob("*")} == before  # nothing was run, and the copy was not written to
 
 
-def test_python(work, confined):
+def test_python(work, confined, monkeypatch):
     if not (TOOLS["node"] and Path(TOOLS["python_server"]).is_file()):
         pytest.skip("needs node and the Python language server from npm")
     repo, sha, marker = project(work, PY)
@@ -77,7 +77,7 @@ def test_python(work, confined):
     ask = lambda op, **k: n.ask(repo, sha, "python", op, **k)  # noqa: E731
     places = lambda r: [(p["path"], p["line"]) for p in r["places"]]  # noqa: E731
     found = ask("definition", **at(PY, "app.py", "helper", 1))
-    assert found == {"places": [{"path": "pkg/core.py", "line": 1, "column": 5, "text": "def helper(n: int) -> int:"}], "outside": 0}
+    assert found == {"places": [{"path": "pkg/core.py", "line": 1, "column": 5, "text": "def helper(n: int) -> int:"}], "total": 1, "outside": 0}
     assert places(ask("references", **at(PY, "pkg/core.py", "helper"))) == [("app.py", 1), ("app.py", 5), ("naïve name.py", 1), ("naïve name.py", 2), ("pkg/core.py", 8)]
     callers = ask("callers", **at(PY, "pkg/core.py", "helper"))["places"]
     assert {c["name"] for c in callers} >= {"main", "run"}
@@ -86,7 +86,10 @@ def test_python(work, confined):
     assert [(s["name"], s["kind"], s["line"], s["depth"]) for s in ask("outline", path="pkg/core.py")] == [("helper", "function", 1, 0), ("Svc", "class", 6, 0), ("run", "method", 7, 1)]
     assert [(s["name"], s["path"], s["line"]) for s in ask("symbols", query="Svc")] == [("Svc", "pkg/core.py", 6)]
     outside = ask("definition", **at(PY, "pkg/core.py", "int"))  # the standard library is not part of the project
-    assert outside == {"places": [], "outside": 1}
+    assert outside == {"places": [], "total": 0, "outside": 1}
+    monkeypatch.setattr(navigation, "MAX_RESULTS", 2)  # a long list is cut, and says so
+    cut = ask("references", **at(PY, "pkg/core.py", "helper"))
+    assert (len(cut["places"]), cut["total"]) == (2, 5)
     source = work / "n" / repo.name / sha / "python" / "source"
     assert not (source / "link.py").exists() and (source / "setup.py").exists()  # links are not copied
     with pytest.raises(navigation.Unavailable):

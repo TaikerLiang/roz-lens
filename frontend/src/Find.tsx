@@ -17,7 +17,7 @@ export function SearchPanel({ id, value, onChange, open, languages }: { id: numb
       <div className="inline"><span className="grow" /><button disabled={!form.q}>Search</button></div>
     </form>
     {symbols.error && <Failure error={symbols.error} />}{symbols.isLoading && <Busy>Asking the {kind} language server. The first question takes longer.</Busy>}
-    {symbols.data && <p className="hint summary" role="status">{symbols.data.length ? `${symbols.data.length} ${symbols.data.length === 1 ? 'symbol' : 'symbols'}` : 'No symbols found.'}</p>}
+    {symbols.data && <p className="hint summary" role="status">{symbols.data.length ? `${symbols.data.length >= 500 ? 'First ' : ''}${symbols.data.length} ${symbols.data.length === 1 ? 'symbol' : 'symbols'}` : 'No symbols found.'}</p>}
     <div onKeyDown={moveFocus}>{symbols.data?.map((s, i) => <button data-row className="hit" key={i} onClick={() => open(s)} title={`${s.path}:${s.line}`}><b>{s.name}</b> <span className="hint">{s.kind}{s.container ? ` in ${s.container}` : ''}, {s.path.split('/').pop()}:{s.line}</span></button>)}</div>
   </div>
   return <div className="search">

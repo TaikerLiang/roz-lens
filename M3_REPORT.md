@@ -41,7 +41,8 @@ The Python server answered before it had finished reading the project, so the fi
 - **Ubuntu sandbox.** The bubblewrap path is written but has never run. In the container the self-test failed and navigation stayed off, which is the intended behaviour. This is the main open item.
 - **Java libraries.** Without build files, types from Spring and other libraries are unresolved. Navigation inside the project and the JDK works. An approved source of jars would be needed to improve this.
 - **Java server and runtime** are not provided by this repository. On the company machine they need an approved source (blocker LSP-B in the M0.1 report).
-- **Large repositories.** Only measured on a few files. Each version and language keeps a full copy of the code on disk until `--cleanup`, and the copy is built in memory.
+- **Large repositories.** Measured once on a synthetic Python project of 20,000 small files: first answer 6.5 s (copy, start and reading the project), a second definition under 0.1 s, references across the whole project 5.9 s, server memory about 1.1 GB. Java was not measured at size. Each version and language keeps a full copy of the code on disk until `--cleanup`, and the copy passes through memory once.
+- **Long lists** are cut at 500 results, and the list says so.
 - **Java results just after start.** For 20 seconds after the Java server reports ready, an empty answer is asked again. After that an empty answer is shown as empty.
 - **Memory.** On macOS only the Java heap (1 GB) and the Python server heap (2 GB) are limited. On Ubuntu the sandbox also sets a hard limit.
 - Not built: rename, completion, diagnostics, go to implementation or type definition, outgoing calls, and further keyboard navigation.
