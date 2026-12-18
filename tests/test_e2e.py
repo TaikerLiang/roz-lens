@@ -126,7 +126,7 @@ def test_hostile_comment_is_inert(app, visit):
     card = page.locator(".thread").filter(has_text="Can you check this?")
     card.wait_for()
     assert page.evaluate("window.PWNED") is None and page.locator("body").is_visible()
-    assert card.locator("img, script, style, iframe, form, input, button, [onclick], [style]").count() == 0
+    assert card.locator(".markdown").locator("img, script, style, iframe, form, input, button, [onclick], [style]").count() == 0
     hrefs = card.locator(".markdown a").evaluate_all("els => els.map(e => [e.getAttribute('href'), e.rel])")
     assert [h for h, _ in hrefs if h] == ["https://tracker.example/chart.png"] and all("noopener" in r for _, r in hrefs)
 
@@ -312,3 +312,22 @@ def test_comments_show_in_a_single_commit(app, visit):
     write_on(page, "new", 11, "drafted from the commit view")  # the commit shows the same file, so drafting works too
     page.get_by_text("Saved on this computer").wait_for()
     assert drafts(app) == [(11, "drafted from the commit view")]
+
+
+def test_reply_goes_to_gitlab_only_after_confirming(app, visit):
+    page, answers = visit(app), [False, True]
+    page.on("dialog", lambda d: d.accept() if answers.pop(0) else d.dismiss())
+    open_mr(page)
+    page.get_by_role("button", name="PaymentService.java:60").click()
+    card = page.locator(".inset .thread")
+    card.get_by_role("button", name="Reply").click()
+    card.get_by_label("Reply").fill("Added the key in the next commit.")
+    page.get_by_role("tab", name="Overview").click()  # leaving the file keeps what was typed
+    page.get_by_role("tab", name="PaymentService.java").click()
+    send = card.get_by_role("button", name="Send to GitLab")
+    send.click()  # declined
+    page.wait_for_timeout(300)
+    assert {m for m, _ in app.service.demo.requests} == {"GET"} and card.get_by_label("Reply").input_value() == "Added the key in the next commit."
+    send.click()  # confirmed
+    card.locator(".note").get_by_text("Added the key in the next commit.").wait_for()
+    assert sum(m == "POST" for m, _ in app.service.demo.requests) == 1 and not card.get_by_label("Reply").count()

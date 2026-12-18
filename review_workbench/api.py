@@ -1,10 +1,11 @@
-"""HTTP layer: local request protection, typed routes and static files. No route writes to GitLab."""
+"""HTTP layer: local request protection, typed routes and static files. One route writes to GitLab: replying to a discussion."""
 import hmac
 import secrets
 from pathlib import Path
 from typing import Annotated, Literal
 
 from fastapi import Body, FastAPI, Query, Request
+from fastapi import Path as FastPath
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
@@ -124,7 +125,7 @@ def create_app(service: Service, port: int, announce, static: Path | None = None
 
     @app.exception_handler(GitLabError)
     async def gitlab_error(_, e):
-        return error(502, "gitlab_" + e.code, e.message)
+        return error(403 if e.code == "token_cannot_write" else 502, "gitlab_" + e.code, e.message)
 
     @app.exception_handler(GitError)
     async def git_error(_, e):
@@ -243,6 +244,10 @@ def create_app(service: Service, port: int, announce, static: Path | None = None
     @app.get("/api/revisions/{rev}/discussions")
     def discussions(rev: int):
         return s.discussions(rev)
+
+    @app.post("/api/revisions/{rev}/discussions/{discussion}/reply", status_code=201)
+    def reply(rev: int, discussion: Annotated[str, FastPath(pattern=r"^[0-9a-f]{40}$")], body: Annotated[Text, Body(embed=True)]):
+        return s.reply(rev, discussion, body)
 
     @app.put("/api/revisions/{rev}/viewed", status_code=204)
     def viewed(rev: int, path: Annotated[str, Body(max_length=4096)], viewed: Annotated[bool, Body()]):

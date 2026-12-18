@@ -47,7 +47,7 @@ def test_pages_are_joined(client, demo):
     (404, "token_unverifiable"), (403, "token_unverifiable"), (500, "token_unverifiable"), (401, "unauthorized"), (429, "rate_limited")])
 def test_token_check_fails_closed(app, api, answer, code):
     app.service.demo.overrides[SELF] = answer
-    app.service._verified.clear()
+    app.service._scopes.clear()
     r = api.get("/api/repositories/1/merge-requests")
     assert r.status_code == (502 if code else 200) and (not code or r.json()["error"] == "gitlab_" + code)
     if code:  # nothing else was asked with a token that was not accepted
@@ -117,4 +117,4 @@ def test_local_addresses_bypass_the_proxy(demo, monkeypatch):
     for k in ("no_proxy", "NO_PROXY"):
         monkeypatch.delenv(k, raising=False)
     monkeypatch.setenv("http_proxy", "http://127.0.0.1:9")
-    assert ReadClient(demo.url, TOKEN).get("token_self")[0]["scopes"] == ["read_api"]
+    assert ReadClient(demo.url, TOKEN).get("token_self")[0]["scopes"] == ["api"]

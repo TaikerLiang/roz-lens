@@ -8,7 +8,7 @@ from urllib.parse import unquote, urlsplit
 
 from . import git
 from .diffmap import FileDiff, Unverified
-from .gitlab import PROJECT, GitLabError, ReadClient, check_origin, check_ssh_url
+from .gitlab import PROJECT, GitLabError, ReadClient, WriteClient, check_origin, check_ssh_url
 
 MR_FIELDS = ("iid", "title", "description", "state", "draft", "source_branch", "target_branch", "web_url", "created_at", "updated_at", "labels")
 
@@ -35,7 +35,7 @@ commit_list = lru_cache(64)(git.commits)
 class Service:
     def __init__(self, db, store, tokens, ca_file=None, demo=None):
         self.db, self.store, self.tokens, self.ca_file, self.demo = db, store, tokens, ca_file, demo
-        self._verified, self._diffs, self._lock = set(), {}, threading.Lock()
+        self._scopes, self._diffs, self._lock = {}, {}, threading.Lock()  # scopes of each token GitLab has confirmed
 
     # --- setup ---------------------------------------------------------------------------------------------------
     def setting(self, key):
@@ -76,8 +76,7 @@ class Service:
             raise AppError(409, "not_configured", "Set the GitLab address first.")
         if not re.fullmatch(r"[\x21-\x7e]{8,255}", token):
             raise AppError(400, "bad_token", "That does not look like a GitLab token.")
-        ReadClient(self.url, token, self.ca_file).verify_read_only()
-        self._verified.add(token)
+        self._scopes[token] = ReadClient(self.url, token, self.ca_file).verify_token()
         if not remember:
             self.forget_token()  # otherwise an older stored token would come back after a restart
         return dict(saved=self.tokens.set(self.instance, token, remember))
@@ -86,14 +85,15 @@ class Service:
         if not self.tokens.clear(self.instance):
             raise AppError(500, "token_kept", "The stored token could not be removed. Delete the “review-workbench” entry in your computer's credential store.")
 
-    def client(self):
+    def client(self, write=False):
         token = self.instance and self.tokens.get(self.instance)
         if not token:
             raise AppError(401, "no_token", "Enter your GitLab token to continue.")
-        c = ReadClient(self.url, token, self.ca_file)
-        if token not in self._verified:  # a remembered token may have changed since it was saved
-            c.verify_read_only()
-            self._verified.add(token)
+        c = (WriteClient if write else ReadClient)(self.url, token, self.ca_file)
+        if token not in self._scopes:  # a remembered token may have changed since it was saved
+            self._scopes[token] = c.verify_token()
+        if write and "api" not in self._scopes[token]:
+            raise GitLabError("token_cannot_write")
         return c
 
     # --- repositories and merge requests ---------------------------------------------------------------------------
@@ -300,8 +300,8 @@ class Service:
                     jobs=[{k: j.get(k) for k in ("id", "name", "stage", "status", "web_url", "allow_failure")} for j in jobs])
 
     def discussions(self, rev_id):
-        r = self._revision(rev_id)
-        threads, complete = self.client().pages("mr_discussions", project=r["project"], iid=r["iid"])
+        r, c = self._revision(rev_id), self.client()
+        threads, complete = c.pages("mr_discussions", project=r["project"], iid=r["iid"])
         out = []
         for t in threads:
             notes = [n for n in t["notes"] if not n.get("system")]
@@ -309,7 +309,21 @@ class Service:
                 resolvable = [n for n in notes if n.get("resolvable")]
                 out.append(dict(id=t["id"], **self._place(r, notes[0].get("position")), resolvable=bool(resolvable), resolved=bool(resolvable) and all(n.get("resolved") for n in resolvable),
                                 notes=[dict(id=n["id"], author=person(n.get("author")), created_at=n["created_at"], edited=n.get("updated_at", n["created_at"]) != n["created_at"], body=n["body"]) for n in notes]))
-        return dict(threads=out, complete=complete)
+        return dict(threads=out, complete=complete, can_reply="api" in self._scopes[c._token])
+
+    def reply(self, rev_id, discussion, body):
+        """The only GitLab write. It happens once per request from the user and is never repeated automatically."""
+        r, result = self._revision(rev_id), "unknown"
+        try:
+            note = self.client(write=True).reply(r["project"], r["iid"], discussion, body)
+            result = "sent"
+            return dict(id=note["id"])
+        except GitLabError as e:
+            result = "unknown" if e.code == "write_unknown" else "refused: " + e.code
+            raise
+        finally:
+            with self.db.write() as c:
+                c.execute("INSERT INTO write_log(at, action, target, result) VALUES(?,?,?,?)", (now(), "reply", f"{r['project']}!{r['iid']} discussion {discussion}", result))
 
     def _place(self, r, p):
         """Shows a thread inline only when its stored position lands exactly on one of our rows."""

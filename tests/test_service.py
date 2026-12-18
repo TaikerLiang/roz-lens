@@ -169,3 +169,36 @@ def test_commit_that_shows_a_file_differently(start):
         for sha, same in ((first, {"old": True, "new": False}), (last, {"old": False, "new": True})):
             d = c.get(f"/api/revisions/{rev}/diff", params=dict(path=S, commit=sha)).json()
             assert d["same"] == same and "single commit" in d["no_inline"] and d["anchors"] == {"old": [], "new": []}
+
+
+T = "/projects/acme/payments/checkout-service/merge_requests/42/discussions/"
+
+
+def test_reply(app, api, rev):
+    demo, thread = app.service.demo, api.get(f"/api/revisions/{rev}/discussions").json()["threads"][1]
+    url = f"/api/revisions/{rev}/discussions/{thread['id']}/reply"
+    assert api.post(url, json={"body": "Thanks, **fixed**."}).status_code == 201
+    after = api.get(f"/api/revisions/{rev}/discussions").json()
+    assert after["can_reply"] and after["threads"][1]["notes"][-1]["body"] == "Thanks, **fixed**." and after["threads"][1]["kind"] == "inline"
+    assert [(m, p) for m, p in demo.requests if m != "GET"] == [("POST", T + thread["id"] + "/notes")]
+    assert api.post(url, json={"body": " "}).status_code == 422 and api.post(url.replace(thread["id"], "x"), json={"body": "a"}).status_code == 422
+    assert api.post(url.replace(thread["id"], "0" * 40), json={"body": "a"}).json()["error"] == "gitlab_not_found"
+    log = app.service.db.all("SELECT action, target, result FROM write_log")
+    assert [x["result"] for x in log] == ["sent", "refused: not_found"] and "fixed" not in str(log)
+
+
+def test_reply_that_gitlab_did_not_confirm_is_not_repeated(app, api, rev):
+    demo, thread = app.service.demo, api.get(f"/api/revisions/{rev}/discussions").json()["threads"][1]
+    demo.overrides[T + thread["id"] + "/notes"] = 500
+    r = api.post(f"/api/revisions/{rev}/discussions/{thread['id']}/reply", json={"body": "once"})
+    assert r.json()["error"] == "gitlab_write_unknown" and "may or may not" in r.json()["message"]
+    assert sum(m == "POST" for m, _ in demo.requests) == 1 and app.service.db.one("SELECT result FROM write_log")["result"] == "unknown"
+
+
+def test_read_only_token_cannot_reply(app, api, rev):
+    demo = app.service.demo
+    demo.overrides["/personal_access_tokens/self"] = {"scopes": ["read_api"]}
+    app.service._scopes.clear()
+    threads = api.get(f"/api/revisions/{rev}/discussions").json()
+    r = api.post(f"/api/revisions/{rev}/discussions/{threads['threads'][1]['id']}/reply", json={"body": "x"})
+    assert not threads["can_reply"] and (r.status_code, r.json()["error"]) == (403, "gitlab_token_cannot_write") and {m for m, _ in demo.requests} == {"GET"}

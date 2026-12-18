@@ -1,5 +1,5 @@
 # Review Workbench (roz-lens)
-A personal code review workbench for self-hosted GitLab. It runs on your computer only and, in this milestone (M1a), only reads from GitLab. Draft comments stay on this machine.
+A personal code review workbench for self-hosted GitLab. It runs on your computer only and, reads from GitLab. The one thing it can send is a reply to an existing discussion, after you confirm it. Draft comments stay on this machine.
 
 ## Set up
 Needs Python 3.12+, Node 20.19+ or 22.12+, Git and OpenSSH. Packages come from whichever registries pip/uv and npm are configured to use, so a company mirror works without changes.

@@ -1,5 +1,5 @@
 # M1b — GitLab Write Integration
-Status: **planned, not authorized.** Needs M1a accepted and your separate authorization. Real writes also need an approved disposable GitLab project.
+Status: **planned, not authorized, except replies** (AD-13: replying to an existing discussion was authorized and built on 2026-12-18). Needs M1a accepted and your separate authorization. Real writes also need an approved disposable GitLab project.
 
 **Outcome:** publish reviewed drafts and take part in discussions from the workbench, with every remote change confirmed by you.
 

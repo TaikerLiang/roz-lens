@@ -19,7 +19,7 @@ export function Setup({ status, done }: { status: Status; done: () => void }) {
       <input id="ssh" value={ssh} onChange={e => setSsh(e.target.value)} />
       <label htmlFor="token">Access token</label>
       <input id="token" type="password" value={token} onChange={e => setToken(e.target.value)} autoComplete="off" required={!status.token} placeholder={status.token ? 'Leave empty to keep the current one' : ''} />
-      <p className="hint">It needs the <code>read_api</code> scope. A token with only that scope is safest; this version never writes to GitLab.</p>
+      <p className="hint">It needs the <code>read_api</code> scope. To reply to discussions from here it needs <code>api</code> instead. Replies are the only thing this version sends to GitLab, each after you confirm it.</p>
       {status.can_remember
         ? <label className="check"><input type="checkbox" checked={remember} onChange={e => setRemember(e.target.checked)} /> Remember it in this computer’s secure credential store</label>
         : <p className="hint">No secure credential store is available, so you will enter the token each time Review Workbench starts.</p>}

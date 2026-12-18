@@ -6,16 +6,35 @@ import { Busy, Failure, short, when } from './ui'
 
 export interface At { side: Side; line: number }
 export interface Target { path: string; start: At; end: At }
-export const useThreads = (rev: Revision) => useQuery({ queryKey: ['discussions', rev.id], queryFn: () => get<{ threads: Thread[]; complete: boolean }>(`/revisions/${rev.id}/discussions`) })
+export const useThreads = (rev: Revision) => useQuery({ queryKey: ['discussions', rev.id], queryFn: () => get<{ threads: Thread[]; complete: boolean; can_reply: boolean }>(`/revisions/${rev.id}/discussions`) })
 export const useDrafts = (rev: Revision) => useQuery({ queryKey: ['drafts', rev.id], queryFn: () => get<Draft[]>(`/revisions/${rev.id}/drafts`) })
 const lines = (a: number | null | undefined, b: number) => a && a !== b ? `lines ${a}–${b}` : `line ${b}`
 
-export function ThreadCard({ thread, rev }: { thread: Thread; rev: Revision }) {
+const replies = new Map<string, string>()            // unsent text, kept while the page is open
+/** Replying is the one thing this application sends to GitLab, and only after the user confirms. */
+function Reply({ thread, rev }: { thread: Thread; rev: Revision }) {
+  const key = rev.id + thread.id, client = useQueryClient(), [text, setText] = useState(replies.get(key)), [busy, setBusy] = useState(false), [error, setError] = useState<unknown>(null)
+  const change = (t?: string) => { if (t === undefined) replies.delete(key); else replies.set(key, t); setText(t) }
+  const send = async () => {
+    if (!confirm(`Post this reply to GitLab?\n\nEveryone who can see !${rev.mr.iid} will see it, under your name.`)) return
+    setBusy(true); setError(null)
+    try { await api('POST', `/revisions/${rev.id}/discussions/${thread.id}/reply`, { body: text }); change(undefined) } catch (e) { setError(e) }
+    setBusy(false); client.invalidateQueries({ queryKey: ['discussions', rev.id] })
+  }
+  if (text === undefined) return <button onClick={() => change('')}>Reply</button>
+  return <div className="editing">
+    <textarea aria-label="Reply" rows={3} value={text} autoFocus disabled={busy} onChange={e => change(e.target.value)} placeholder="Write a reply. Markdown works." onKeyDown={e => { if (e.key === 'Escape' && !text.trim()) change(undefined) }} />
+    {!!error && <Failure error={error} />}
+    <div className="buttons"><button className="primary" disabled={busy || !text.trim()} onClick={send}>{busy ? 'Sending…' : 'Send to GitLab'}</button><button disabled={busy} onClick={() => change(undefined)}>Cancel</button></div>
+  </div>
+}
+
+export function ThreadCard({ thread, rev, canReply }: { thread: Thread; rev: Revision; canReply?: boolean }) {
   const [open, setOpen] = useState(!thread.resolved), first = thread.notes[0]
   return <article className={'card thread' + (thread.resolved ? ' resolved' : '')} aria-label={`Discussion started by ${first.author.name}`}>
     {thread.resolved && <button className="fold" aria-expanded={open} onClick={() => setOpen(!open)}>{open ? '▾' : '▸'} Resolved discussion by {first.author.name} ({thread.notes.length})</button>}
     {open && <>{thread.notes.map(n => <div className="note" key={n.id}><header><b>{n.author.name}</b> <span className="hint">{when(n.created_at)}{n.edited && ', edited'}</span></header><Markdown text={n.body} /></div>)}
-      <footer><a href={`${rev.mr.web_url}#note_${first.id}`} target="_blank" rel="noopener noreferrer">Reply in GitLab</a></footer></>}
+      <footer>{canReply ? <Reply thread={thread} rev={rev} /> : <a href={`${rev.mr.web_url}#note_${first.id}`} target="_blank" rel="noopener noreferrer" title="Replying from here needs a token with the api scope">Reply in GitLab</a>}</footer></>}
   </article>
 }
 
@@ -98,10 +117,10 @@ export function ReviewPanel({ rev, show, setShow, jump }: { rev: Revision; show:
       {all.filter(t => !hide || !t.resolved).map(t => <div key={t.id}>
         {t.path && (t.kind === 'inline' ? <button className="where mono" title={t.path} onClick={() => jump(t.path!, { side: t.side!, line: t.line! })}>{t.path.split('/').pop()}:{t.line}</button>
           : <p className="where hint"><span className="mono" title={t.path}>{t.path.split('/').pop()}{t.line ? ':' + t.line : ''}</span> {t.kind === 'outdated' ? 'on a different version' : 'cannot be matched to a line here'}</p>)}
-        <ThreadCard thread={t} rev={rev} /></div>)}
+        <ThreadCard thread={t} rev={rev} canReply={threads.data?.can_reply} /></div>)}
     </div> : <div className="scroll list">
       {drafts.error && <Failure error={drafts.error} retry={() => drafts.refetch()} />}
-      <p className="hint">Drafts stay on this computer. This version cannot send them to GitLab.</p>
+      <p className="hint">Drafts stay on this computer. This version cannot send them to GitLab; only replies to existing discussions are sent.</p>
       {writing ? <article className="card draft" aria-label="New general draft"><header><b>New general draft</b></header><DraftEditor rev={rev} writing={writing} onCreated={() => created(n => n + 1)} onClose={() => setWriting(null)} /></article> : <button onClick={() => setWriting(write())}>Write a general draft</button>}
       {mine.map(d => d.path === null ? <DraftCard key={d.id} draft={d} rev={rev} inPanel /> : <div key={d.id}><button className="where mono" title={d.path} onClick={() => jump(d.path!, { side: d.end_side, line: d.end_line })}>{d.path.split('/').pop()}:{d.end_line}</button><div className="card draft brief"><Markdown text={d.body} /></div></div>)}
       {!!older.length && <><h2>Written on other versions</h2><p className="hint">These stay with the version they were written on, because the code may have moved since.</p>{older.map(d => <div key={d.id}><p className="where hint">{d.version ? `Version ${d.version}` : short(d.head_sha)}</p><DraftCard draft={d} rev={rev} inPanel /></div>)}</>}

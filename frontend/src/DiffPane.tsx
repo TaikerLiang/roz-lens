@@ -60,7 +60,7 @@ export function DiffPane(p: Common & { save: (p: Partial<Preferences>) => void; 
   let elsewhere = 0
   const here = (side: Side) => { if (d!.same[side]) return true; elsewhere++; return false }
   if (options) {
-    for (const t of threads.data?.threads ?? []) if (t.kind === 'inline' && t.path === tab.path && here(t.side!)) insets.push({ id: 't' + t.id, side: t.side!, line: t.line!, el: <ThreadCard thread={t} rev={rev} /> })
+    for (const t of threads.data?.threads ?? []) if (t.kind === 'inline' && t.path === tab.path && here(t.side!)) insets.push({ id: 't' + t.id, side: t.side!, line: t.line!, el: <ThreadCard thread={t} rev={rev} canReply={threads.data?.can_reply} /> })
     for (const x of drafts.data ?? []) if (x.revision_id === rev.id && x.path === tab.path && x.id !== composer?.writing.id && here(x.end_side)) insets.push({ id: 'd' + x.id, side: x.end_side, line: x.end_line, el: <DraftCard draft={x} rev={rev} /> })
     if (composer) insets.push({ id: 'composer' + composer.n, ...composer.end, el: <Composer rev={rev} target={{ path: composer.path, start: composer.start, end: composer.end }} writing={composer.writing} onCreated={() => setComposer(c => c && { ...c })} onClose={() => { setComposer(null); view.current?.focus() }} /> })
   }

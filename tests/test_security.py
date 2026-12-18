@@ -141,16 +141,19 @@ def source(*patterns):
     return {p.relative_to(ROOT): p.read_text() for x in patterns for p in ROOT.glob(x)}
 
 
-def test_no_gitlab_write_code(app):
+def test_reply_is_the_only_gitlab_write(app):
     code = source("review_workbench/*.py")
     client = code[Path("review_workbench/gitlab.py")]
-    assert re.findall(r'method="(\w+)"', client) == ["GET"] and "data=" not in client
+    assert re.findall(r'method=(.+?), headers', client) == ['"GET" if post is None else "POST"'] and not re.search(r"PUT|PATCH|DELETE", client)
+    assert client.count("self._send(") == 2 and re.findall(r"    def (\w+)", client.split("class WriteClient")[1]) == ["reply"]
+    assert [p for p, t in code.items() if "client(write=True)" in t or "WriteClient)(" in t] == [Path("review_workbench/service.py")]
+    assert code[Path("review_workbench/service.py")].count("client(write=True)") == 1
     users = {str(p) for p, t in code.items() if re.search(r"\burllib\.request\b|\bhttp\.client\b|\bimport (requests|httpx|socket)\b", t)}
     assert users == {"review_workbench/gitlab.py", "review_workbench/__main__.py"}  # __main__ only binds the local port
     assert {str(p) for p, t in code.items() if "subprocess" in t} == {"review_workbench/git.py", "review_workbench/demo.py"}
     assert "shell=True" not in "".join(code.values()) and not re.search(r"['\"](push|send-pack|receive-pack)\b", code[Path("review_workbench/git.py")])
     paths = " ".join(r.path for r in app.app.routes)
-    assert not re.search(r"submit|publish|repl(y|ies)|resolve|approv|merge(/| |$)|proxy|exec|\bai\b|lsp", paths)
+    assert not re.search(r"submit|publish|resolve|approv|merge(/| |$)|proxy|exec|\bai\b|lsp", paths) and paths.count("repl") == 1
 
 
 def test_no_ai_lsp_or_remote_assets():

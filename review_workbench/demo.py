@@ -5,6 +5,7 @@ import http.server
 import json
 import os
 import random
+import re
 import struct
 import subprocess
 import threading
@@ -221,7 +222,7 @@ class Demo:
     public_url = "https://gitlab.demo.example"
 
     def __init__(self, root: Path, new_revision=False):
-        self.repo, self.requests, self.overrides = root / "demo-upstream", [], {}
+        self.repo, self.requests, self.overrides, self.replies = root / "demo-upstream", [], {}, {}
         self.remote = f"file://{self.repo}"
         self.v2 = new_revision
         if not (self.repo / "ready").exists():
@@ -319,13 +320,29 @@ class Demo:
             [note(MINA, "This comment was made on an earlier version of the branch.", "08:40", pos(service, new=12) | {"head_sha": "1" * 40}, False)],
             [note(PRIYA, HOSTILE, "09:45")],
         ]
-        return [dict(id=hashlib.sha1(f"t{i}".encode()).hexdigest(), individual_note=len(t) == 1, notes=t) for i, t in enumerate(threads)]
+        out = [dict(id=hashlib.sha1(f"t{i}".encode()).hexdigest(), individual_note=len(t) == 1, notes=t) for i, t in enumerate(threads)]
+        for t in out:
+            t["notes"] = t["notes"] + [n | {"position": t["notes"][0]["position"], "resolvable": t["notes"][0]["resolvable"]} for n in self.replies.get(t["id"], [])]
+        return out
+
+    def post(self, path, data):
+        """The one write the fake server accepts: a reply to a discussion of !42."""
+        m = re.fullmatch(rf"/projects/{re.escape(PROJECT)}/merge_requests/42/discussions/([0-9a-f]{{40}})/notes", path)
+        if path in self.overrides:
+            return self.overrides[path]
+        if not m or m[1] not in {t["id"] for t in self.discussions(42)}:
+            return 404
+        if not str(data.get("body", "")).strip():
+            return 400
+        note = dict(id=700 + sum(map(len, self.replies.values())), author=dict(name="You", username="you"), body=data["body"], created_at="2025-12-04T10:00:00Z", updated_at="2025-12-04T10:00:00Z", system=False, resolved=False)
+        self.replies.setdefault(m[1], []).append(note)
+        return note
 
     def answer(self, path):
         if path in self.overrides:
             return self.overrides[path]
         root = f"/projects/{PROJECT}"
-        fixed = {"/personal_access_tokens/self": lambda: dict(scopes=["read_api"], expires_at="2027-01-01"), root: lambda: dict(id=7, path_with_namespace=PROJECT, ssh_url_to_repo=f"git@gitlab.demo.example:{PROJECT}.git"),
+        fixed = {"/personal_access_tokens/self": lambda: dict(scopes=["api"], expires_at="2027-01-01"), root: lambda: dict(id=7, path_with_namespace=PROJECT, ssh_url_to_repo=f"git@gitlab.demo.example:{PROJECT}.git"),
                  root + "/merge_requests": lambda: [self.mr(42), self.mr(43)]}
         for iid in (42, 43):
             mr, head = f"{root}/merge_requests/{iid}", lambda iid=iid: self.refs(iid)["head_sha"]
@@ -345,7 +362,14 @@ class Demo:
                 u = urlsplit(self.path)
                 path, q = unquote(u.path).removeprefix("/api/v4"), parse_qs(u.query)
                 demo.requests.append((self.command, path))
-                data = 401 if self.headers.get("PRIVATE-TOKEN") != TOKEN else demo.answer(path)
+                if self.headers.get("PRIVATE-TOKEN") != TOKEN:
+                    data = 401
+                elif self.command == "GET":
+                    data = demo.answer(path)
+                elif self.command == "POST":
+                    data = demo.post(path, json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}"))
+                else:
+                    data = 405
                 following = ""
                 if isinstance(data, list) and "page" in q:
                     n, p = int(q["per_page"][0]), int(q["page"][0])

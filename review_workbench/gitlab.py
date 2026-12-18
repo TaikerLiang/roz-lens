@@ -1,5 +1,6 @@
-"""Read-only GitLab client (AD-4). Callers name an operation; there is no method, path or URL parameter,
-so it cannot act as a proxy. M1a contains no GitLab write code at all."""
+"""GitLab clients (AD-4). Callers name an operation; there is no method, path or URL parameter, so neither client can act
+as a proxy. ReadClient only reads. WriteClient is the only code that changes anything in GitLab, and it can do one thing:
+reply to an existing discussion (AD-13)."""
 import json
 import re
 import ssl
@@ -36,6 +37,8 @@ MESSAGES = {
     "unreachable": "GitLab could not be reached. Check your network connection.",
     "response_too_large": "GitLab's response was too large to handle safely.",
     "not_json": "The server's answer was not GitLab API data. Check the GitLab address.",
+    "token_cannot_write": "This token can only read. To reply from here, enter a token with the api scope in Settings.",
+    "write_unknown": "GitLab did not confirm the reply, so it may or may not have been posted. Refresh the discussions before sending it again.",
     "token_missing_scope": "This token cannot read the GitLab API. Create one with the read_api scope.",
     "token_unverifiable": "This GitLab cannot confirm what the token is allowed to do, so it was refused.",
 }
@@ -83,9 +86,15 @@ class ReadClient:
         url = self._base + path.format(project=urllib.parse.quote(project or "", safe=""), iid=iid, pipeline=pipeline)
         if query:
             url += "?" + urllib.parse.urlencode(query)
+        return self._send(url)
+
+    def _send(self, url, post=None):
         headers = {"PRIVATE-TOKEN": self._token, "Accept": "application/json", "User-Agent": "review-workbench"}
+        if post is not None:
+            headers["Content-Type"] = "application/json"
+        request = urllib.request.Request(url, method="GET" if post is None else "POST", headers=headers, data=post)
         try:
-            with self._open(urllib.request.Request(url, method="GET", headers=headers), timeout=self._timeout) as r:
+            with self._open(request, timeout=self._timeout) as r:
                 body, reply = r.read(MAX_BODY + 1), r.headers
         except urllib.error.HTTPError as e:
             known = {401: "unauthorized", 403: "forbidden", 404: "not_found", 429: "rate_limited"}
@@ -121,7 +130,7 @@ class ReadClient:
                 return out, True
         return out, False
 
-    def verify_read_only(self):
+    def verify_token(self):
         """Fails closed (AD-12): a token is refused unless GitLab confirms that it may read the API. Broader tokens are accepted;
         this client still has no way to write."""
         try:
@@ -135,6 +144,25 @@ class ReadClient:
             raise GitLabError("token_unverifiable")
         if not {"read_api", "api"} & set(scopes):  # api includes read_api
             raise GitLabError("token_missing_scope")
+        return scopes
+
+
+class WriteClient(ReadClient):
+    """Every GitLab write the application can make is a method here. Nothing is ever retried."""
+
+    def reply(self, project, iid, discussion, body):
+        if not (PROJECT.fullmatch(project) and ".." not in project and type(iid) is int and iid > 0 and re.fullmatch(r"[0-9a-f]{40}", discussion) and body.strip()):
+            raise ValueError("invalid reply")
+        url = f"{self._base}{_MR.format(project=urllib.parse.quote(project, safe=''), iid=iid)}/discussions/{discussion}/notes"
+        try:
+            note, _ = self._send(url, json.dumps({"body": body}).encode())
+        except GitLabError as e:
+            if e.code in ("unreachable", "not_json", "response_too_large") or (e.code == "http_error" and e.status >= 500):
+                raise GitLabError("write_unknown", e.status) from None
+            raise
+        if not isinstance(note, dict) or "id" not in note:
+            raise GitLabError("write_unknown")
+        return note
 
 
 def check_ssh_url(url, host):

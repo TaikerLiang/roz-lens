@@ -25,6 +25,8 @@ MIGRATIONS = [
           body TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
           CHECK((path IS NULL) = (position IS NULL)))""",
      "INSERT INTO draft SELECT * FROM draft_1", "DROP TABLE draft_1"],
+    # What was sent to GitLab and how it ended. Never the text.
+    ["CREATE TABLE write_log(id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, action TEXT NOT NULL, target TEXT NOT NULL, result TEXT NOT NULL)"],
 ]
 
 
