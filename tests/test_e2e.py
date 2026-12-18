@@ -144,7 +144,7 @@ def test_new_version_and_commits(start, visit):
     page.get_by_role("button", name="Send an idempotency key when retrying").click()
     tree = page.get_by_role("tree", name="Changed files")
     tree.get_by_role("treeitem", name="CardGateway.java").wait_for()
-    open_file(page, "CardGateway.java")
+    open_file(page, "PaymentService.java")  # also changed by an earlier commit
     page.get_by_text("not available while viewing a single commit").wait_for()
 
 
@@ -300,3 +300,15 @@ def test_full_file_can_be_chosen_after_a_jump_to_a_removed_line(app, visit):
     page.wait_for_timeout(800)
     assert page.locator(".pane[data-side=file]").count() == 1
     page.get_by_text("1 comment is on removed lines").wait_for()
+
+
+def test_comments_show_in_a_single_commit(app, visit):
+    page = visit(app)
+    open_mr(page)
+    page.get_by_role("button", name="Ignore unsettled rows and subtract refunds").click()
+    open_file(page, "reconcile.py")
+    assert "Commit" in page.locator(".toolbar .tag").inner_text()
+    page.locator(".inset .thread").get_by_text("Is that intended?").wait_for()
+    write_on(page, "new", 11, "drafted from the commit view")  # the commit shows the same file, so drafting works too
+    page.get_by_text("Saved on this computer").wait_for()
+    assert drafts(app) == [(11, "drafted from the commit view")]

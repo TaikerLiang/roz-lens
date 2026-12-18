@@ -237,17 +237,32 @@ class Service:
             return d
         return cached
 
+    def _same(self, r, f, a, b):
+        """Which sides of a single commit's diff show exactly the file that the full merge request diff shows.
+        Comments belong to lines of the full diff, so they are only placed on a side that is identical."""
+        mr = next((m for m in changed_files(r["repo"], r["base_sha"], r["head_sha"]) if m["path"] == f["path"]), None)
+        if not mr:
+            return {"old": False, "new": False}
+
+        def same(side, sha, ours, empty):
+            if empty in (f["status"], mr["status"]):
+                return f["status"] == mr["status"]
+            one = git.blob_id(r["repo"], sha, f[side + "_path"])
+            return one is not None and one == git.blob_id(r["repo"], r["base_sha" if side == "old" else "head_sha"], mr[side + "_path"])
+        return {"old": same("old", a, f, "added"), "new": same("new", b, f, "deleted")}
+
     def diff(self, rev_id, path, commit=None, ignore_whitespace=False):
         r = self._revision(rev_id)
-        _, _, f = self._file(r, path, commit)
+        a, b, f = self._file(r, path, commit)
+        same = self._same(r, f, a, b) if commit else {"old": True, "new": True}
         try:
             d = self._diff(r, path, commit, ignore_whitespace)
             # Positions always come from the full MR diff, whatever is being displayed.
-            canonical = d if commit is None and not ignore_whitespace else None if commit else self._diff(r, path)
+            canonical = d if commit is None and not ignore_whitespace else self._diff(r, path) if all(same.values()) else None
         except Unverified as e:
             return dict(file=f, unavailable=str(e))
-        reason = "Drafts are not available while viewing a single commit." if canonical is None else canonical.reason
-        return dict(file=f, old_text=d.old_text, new_text=d.new_text, rows=[(x.kind, x.old, x.new) for x in d.rows], no_inline=reason,
+        reason = "Drafts are not available while viewing a single commit that shows this file differently from the whole merge request." if canonical is None else canonical.reason
+        return dict(file=f, same=same, old_text=d.old_text, new_text=d.new_text, rows=[(x.kind, x.old, x.new) for x in d.rows], no_inline=reason,
                     anchors={s: ranges(v) for s, v in canonical.anchors.items()} if canonical else {"old": [], "new": []})
 
     def tree(self, rev_id):

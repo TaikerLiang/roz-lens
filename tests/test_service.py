@@ -26,7 +26,8 @@ def test_revision_and_commit(api, rev):
     assert len(files) == 3 and S not in files
     assert api.get(f"/api/revisions/{rev}/commit-files?commit={r['base_sha']}").status_code == 404
     one = api.get(f"/api/revisions/{rev}/diff", params=dict(path=files[0], commit=sha)).json()
-    assert one["rows"] and one["no_inline"] and one["anchors"] == {"old": [], "new": []}
+    whole = api.get(f"/api/revisions/{rev}/diff", params=dict(path=files[0])).json()
+    assert one == whole and one["same"] == {"old": True, "new": True}  # only this commit touches the file, so it can be reviewed here
     assert api.get(f"/api/revisions/{rev}/file", params={"path": "src/main/resources/logo.png"}).json()["unavailable"]
 
 
@@ -159,3 +160,12 @@ def test_drafts_from_the_first_database_version_are_kept(tmp_path, monkeypatch):
     with new.write() as c:
         c.execute("DELETE FROM draft")
         assert c.execute("INSERT INTO draft(revision_id, body, created_at, updated_at) VALUES(1,'x','t','t')").lastrowid == 8
+
+
+def test_commit_that_shows_a_file_differently(start):
+    with start(new_revision=True).client() as c:
+        rev = c.post("/api/open", json={"project": PROJECT, "iid": 42}).json()["revision"]
+        first, last = (next(x["sha"] for x in c.get(f"/api/revisions/{rev}").json()["commits"] if x["title"].startswith(t)) for t in ("Retry temporary", "Send an idempotency"))
+        for sha, same in ((first, {"old": True, "new": False}), (last, {"old": False, "new": True})):
+            d = c.get(f"/api/revisions/{rev}/diff", params=dict(path=S, commit=sha)).json()
+            assert d["same"] == same and "single commit" in d["no_inline"] and d["anchors"] == {"old": [], "new": []}

@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { get, query, type Diff, type Layout, type Preferences, type Revision, type Row, type Tab } from './api'
+import { get, query, type Diff, type Layout, type Preferences, type Revision, type Row, type Side, type Tab } from './api'
 import { createDiffView, languageOf, setTheme, type Anchor, type DiffOptions, type DiffView } from './diffAdapter'
 import { Composer, DraftCard, retarget, ThreadCard, useDrafts, useThreads, write, type At, type Target, type Writing } from './Review'
 import { Busy, Failure, short } from './ui'
@@ -32,7 +32,7 @@ function useView({ tab, prefs, jump, jumped, onTop }: Common, options: DiffOptio
   return { host, view, made, broken }
 }
 
-export function DiffPane(p: Common & { save: (p: Partial<Preferences>) => void; openFile: (path: string) => void; viewed: boolean; setViewed: (v: boolean) => void; writeGeneral: () => void }) {
+export function DiffPane(p: Common & { save: (p: Partial<Preferences>) => void; openFile: (path: string) => void; openFull: () => void; viewed: boolean; setViewed: (v: boolean) => void; writeGeneral: () => void }) {
   const { rev, tab, prefs, save } = p, [loose, setLoose] = useState(false)
   const diff = useQuery({ queryKey: ['diff', rev.id, tab.path, tab.commit, loose], queryFn: () => get<Diff>(`/revisions/${rev.id}/diff` + query({ path: tab.path, commit: tab.commit, ignore_whitespace: loose })) })
   const threads = useThreads(rev), drafts = useDrafts(rev), d = diff.data, f = d?.file
@@ -57,9 +57,11 @@ export function DiffPane(p: Common & { save: (p: Partial<Preferences>) => void; 
   const { host, view, made, broken } = useView(p, options, () => { if (prefs.layout !== 'file') return false; save({ layout: 'split' }); return true })
 
   const insets: (Anchor & { id: string; el: ReactNode })[] = []
-  if (!tab.commit && options) {
-    for (const t of threads.data?.threads ?? []) if (t.kind === 'inline' && t.path === tab.path) insets.push({ id: 't' + t.id, side: t.side!, line: t.line!, el: <ThreadCard thread={t} rev={rev} /> })
-    for (const x of drafts.data ?? []) if (x.revision_id === rev.id && x.path === tab.path && x.id !== composer?.writing.id) insets.push({ id: 'd' + x.id, side: x.end_side, line: x.end_line, el: <DraftCard draft={x} rev={rev} /> })
+  let elsewhere = 0
+  const here = (side: Side) => { if (d!.same[side]) return true; elsewhere++; return false }
+  if (options) {
+    for (const t of threads.data?.threads ?? []) if (t.kind === 'inline' && t.path === tab.path && here(t.side!)) insets.push({ id: 't' + t.id, side: t.side!, line: t.line!, el: <ThreadCard thread={t} rev={rev} /> })
+    for (const x of drafts.data ?? []) if (x.revision_id === rev.id && x.path === tab.path && x.id !== composer?.writing.id && here(x.end_side)) insets.push({ id: 'd' + x.id, side: x.end_side, line: x.end_line, el: <DraftCard draft={x} rev={rev} /> })
     if (composer) insets.push({ id: 'composer' + composer.n, ...composer.end, el: <Composer rev={rev} target={{ path: composer.path, start: composer.start, end: composer.end }} writing={composer.writing} onCreated={() => setComposer(c => c && { ...c })} onClose={() => { setComposer(null); view.current?.focus() }} /> })
   }
   const node = (id: string) => { let n = nodes.current.get(id); if (!n) { n = document.createElement('div'); n.className = 'inset'; nodes.current.set(id, n) } return n }
@@ -86,8 +88,9 @@ export function DiffPane(p: Common & { save: (p: Partial<Preferences>) => void; 
     {diff.error && <Failure error={diff.error} retry={() => diff.refetch()} />}
     {diff.isPending && <Busy>Loading the diff…</Busy>}
     {(d?.unavailable ?? broken) && <p className="notice">{d?.unavailable ?? broken}</p>}
-    {d?.no_inline && <p className="notice">{d.no_inline}{!tab.commit && <> Comments on lines are off for this file. <button onClick={p.writeGeneral}>Write a general draft</button></>}</p>}
+    {d?.no_inline && <p className="notice">{d.no_inline}{!tab.commit && <> Comments on lines are off for this file.</>} <button onClick={p.writeGeneral}>Write a general draft</button></p>}
     {refused && !d?.no_inline && <p className="notice" role="alert">{refused} <button onClick={p.writeGeneral}>Write a general draft</button> <button onClick={() => setRefused(null)}>Dismiss</button></p>}
+    {!!elsewhere && <p className="notice">{elsewhere} {elsewhere === 1 ? 'comment is' : 'comments are'} on lines that this commit shows differently. <button onClick={p.openFull}>Show all changes to this file</button></p>}
     {!!hidden && <p className="notice">{hidden} {hidden === 1 ? 'comment is' : 'comments are'} on removed lines, which this layout does not show.</p>}
     {f && !d?.unavailable && d!.rows.every(r => r[0] === 'ctx') && <p className="notice">{loose ? 'Only whitespace changed.' : f.status === 'renamed' ? 'Renamed without other changes.' : 'No lines changed.'}</p>}
     <div ref={host} className="editor" />

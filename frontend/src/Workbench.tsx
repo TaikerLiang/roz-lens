@@ -91,7 +91,7 @@ function Loaded({ id, prefs, save, demo, rev }: Props & { rev: Revision }) {
         {!tabs.some(t => t.kind === 'overview') && <button className="quiet" onClick={() => open({ kind: 'overview', path: '', commit: null })}>Overview</button>}</div>
       {!tab && <p className="empty hint">Choose a file on the left.</p>}
       {tab?.kind === 'overview' && <Overview rev={rev} showCommit={sha => { setCommit(sha); setLeft('changes'); save({ left_open: true }) }} />}
-      {tab?.kind === 'diff' && <DiffPane key={key} {...pane!} save={save} openFile={openFile} viewed={viewed.has(tab.path)} setViewed={on => setViewed(tab.path, on)} writeGeneral={writeGeneral} />}
+      {tab?.kind === 'diff' && <DiffPane key={key} {...pane!} save={save} openFile={openFile} openFull={() => openDiff(tab.path, null)} viewed={viewed.has(tab.path)} setViewed={on => setViewed(tab.path, on)} writeGeneral={writeGeneral} />}
       {tab?.kind === 'file' && <FilePane key={key} {...pane!} />}
     </main>
     {prefs.right_open ? <Divider flip label="Resize review panel" value={prefs.right} min={240} max={800} onChange={right => save({ right })} /> : <span />}

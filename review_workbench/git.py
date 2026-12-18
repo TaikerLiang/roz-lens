@@ -164,6 +164,13 @@ def tree(repo, sha):
     return [dict(path=p, kind=kinds.get(meta.split()[0], "file")) for meta, p in rows]
 
 
+def blob_id(repo, sha, path):
+    try:
+        return text(run(repo, "rev-parse", "-q", "--verify", "--end-of-options", f"{sha}:{path}")).strip() or None
+    except GitError:
+        return None
+
+
 def blob(repo, sha, path):
     """Reads from the object database, so repository symlinks and '..' can never reach the real filesystem."""
     try:
