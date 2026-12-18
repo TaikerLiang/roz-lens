@@ -202,3 +202,81 @@ def test_read_only_token_cannot_reply(app, api, rev):
     threads = api.get(f"/api/revisions/{rev}/discussions").json()
     r = api.post(f"/api/revisions/{rev}/discussions/{threads['threads'][1]['id']}/reply", json={"body": "x"})
     assert not threads["can_reply"] and (r.status_code, r.json()["error"]) == (403, "gitlab_token_cannot_write") and {m for m, _ in demo.requests} == {"GET"}
+
+
+def sent(app):
+    return [(m, p.split("/merge_requests/42")[1]) for m, p in app.service.demo.requests if m != "GET"]
+
+
+def test_send_drafts(app, api, rev):
+    R = "tools/reconcile.py"
+    ids = [draft(api, rev, ("new", 57), ("new", 60), body="range").json()["id"], draft(api, rev, ("old", 9), path=R, body="removed line").json()["id"],
+           api.post(f"/api/revisions/{rev}/drafts", json={"body": "general"}).json()["id"]]
+    for i in ids:
+        assert api.post(f"/api/drafts/{i}/send").json() == {"warning": None}
+    made = api.get(f"/api/revisions/{rev}/discussions").json()["threads"][-3:]
+    assert [(t["kind"], t.get("path", "")[-12:], t.get("start_line"), t.get("line"), t.get("side"), t["notes"][0]["body"], t["notes"][0]["mine"]) for t in made] == [
+        ("inline", "Service.java", 57, 60, "new", "range", True), ("inline", "reconcile.py", None, 9, "old", "removed line", True), ("general", "", None, None, None, "general", True)]
+    assert api.get(f"/api/revisions/{rev}/drafts").json() == [] and sent(app) == [("POST", "/discussions")] * 3
+    assert [x["result"] for x in app.service.db.all("SELECT result FROM write_log")] == ["sent"] * 3 and api.post(f"/api/drafts/{ids[1]}/send").status_code == 404
+
+
+def test_draft_is_not_sent_to_a_changed_merge_request(app, api, rev):
+    inline, general = draft(api, rev, ("new", 60), body="inline").json()["id"], api.post(f"/api/revisions/{rev}/drafts", json={"body": "general"}).json()["id"]
+    app.service.demo.v2 = True  # someone pushes
+    r = api.post(f"/api/drafts/{inline}/send")
+    assert (r.status_code, r.json()["error"]) == (409, "stale_revision") and sent(app) == []
+    assert api.post(f"/api/drafts/{general}/send").status_code == 200  # a general comment belongs to no version
+    assert [(d["body"], d["state"]) for d in api.get(f"/api/revisions/{rev}/drafts").json()] == [("inline", "local")]
+
+
+def test_unconfirmed_and_rejected_drafts_are_kept(app, api, rev, tmp_path):
+    demo, D = app.service.demo, "/projects/acme/payments/checkout-service/merge_requests/42/discussions"
+    one = draft(api, rev, ("new", 60), body="text").json()["id"]
+    state = lambda: [d["state"] for d in api.get(f"/api/revisions/{rev}/drafts").json()]  # noqa: E731
+    demo.overrides[D] = 500
+    assert api.post(f"/api/drafts/{one}/send").json()["error"] == "gitlab_write_unknown" and state() == ["unknown"] and len(sent(app)) == 1
+    demo.overrides[D] = 400
+    r = api.post(f"/api/drafts/{one}/send")  # sending again is the user's choice
+    assert (r.status_code, r.json()["error"]) == (409, "gitlab_rejected") and state() == ["local"]
+    del demo.overrides[D]
+    with app.service.db.write() as c:  # a position GitLab does not accept
+        c.execute("UPDATE draft SET position=replace(position, '\"new_line\": 60', '\"new_line\": 2')")
+    assert api.post(f"/api/drafts/{one}/send").json()["error"] == "gitlab_rejected" and state() == ["local"]
+    with app.service.db.write() as c:  # the app stopped in the middle of sending
+        c.execute("UPDATE draft SET state='sending'")
+    assert api.patch(f"/api/drafts/{one}", json={"body": "x"}).status_code == 409 == api.post(f"/api/drafts/{one}/send").status_code
+    from review_workbench.__main__ import build
+    app.service.demo.close()
+    again = build(tmp_path / "home", demo=True)
+    assert [d["state"] for d in again.drafts(rev)] == ["unknown"] and again.demo.requests == []
+    again.demo.close()
+
+
+def test_resolve_edit_and_delete(app, api, rev):
+    threads = api.get(f"/api/revisions/{rev}/discussions").json()["threads"]
+    theirs, base = threads[1], f"/api/revisions/{rev}/discussions/"
+    assert not any(n["mine"] for t in threads for n in t["notes"])
+    assert api.put(base + theirs["id"] + "/resolved", json={"resolved": True}).status_code == 204
+    assert api.get(f"/api/revisions/{rev}/discussions").json()["threads"][1]["resolved"]
+    assert api.put(base + theirs["id"] + "/resolved", json={"resolved": False}).status_code == 204
+    note = api.post(base + theirs["id"] + "/reply", json={"body": "frist"}).json()["id"]
+    assert api.patch(base + theirs["id"] + f"/notes/{note}", json={"body": "first"}).status_code == 204
+    last = api.get(f"/api/revisions/{rev}/discussions").json()["threads"][1]
+    assert (last["resolved"], last["notes"][-1]["body"], last["notes"][-1]["mine"]) == (False, "first", True)
+    other = theirs["notes"][0]["id"]
+    assert api.patch(base + theirs["id"] + f"/notes/{other}", json={"body": "hijack"}).json()["error"] == "gitlab_forbidden" == api.delete(base + theirs["id"] + f"/notes/{other}").json()["error"]
+    assert api.delete(base + theirs["id"] + f"/notes/{note}").status_code == 204
+    assert [n["id"] for n in api.get(f"/api/revisions/{rev}/discussions").json()["threads"][1]["notes"]] == [n["id"] for n in theirs["notes"]]
+    assert [x["action"] for x in app.service.db.all("SELECT action FROM write_log ORDER BY id")] == ["resolve", "reopen", "reply", "edit", "edit", "delete", "delete"]
+
+
+def test_read_only_token_cannot_write_anything(app, api, rev):
+    one = draft(api, rev, ("new", 60)).json()["id"]
+    app.service.demo.overrides["/personal_access_tokens/self"] = {"scopes": ["read_api"], "user_id": 99}
+    app.service._scopes.clear()
+    t = api.get(f"/api/revisions/{rev}/discussions").json()["threads"][1]
+    base = f"/api/revisions/{rev}/discussions/{t['id']}"
+    answers = [api.post(f"/api/drafts/{one}/send"), api.put(base + "/resolved", json={"resolved": True}), api.patch(base + "/notes/501", json={"body": "x"}), api.delete(base + "/notes/501")]
+    assert {(r.status_code, r.json()["error"]) for r in answers} == {(403, "gitlab_token_cannot_write")} and sent(app) == []
+    assert [d["state"] for d in api.get(f"/api/revisions/{rev}/drafts").json()] == ["local"]

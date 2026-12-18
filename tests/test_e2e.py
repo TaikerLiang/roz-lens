@@ -327,3 +327,31 @@ def test_reply_goes_to_gitlab_only_when_sent(app, visit):
     card.get_by_role("button", name="Send to GitLab").click()
     card.locator(".note").get_by_text("Added the key in the next commit.").wait_for()
     assert sum(m == "POST" for m, _ in app.service.demo.requests) == 1 and not card.get_by_label("Reply").count()
+
+
+def test_send_a_draft_then_resolve_edit_and_delete(app, visit):
+    page = visit(app)
+    page.on("dialog", lambda d: d.accept())
+    open_mr(page)
+    open_file(page, "reconcile.py")
+    write_on(page, "new", 11, "Why the sign?")
+    page.locator(".inset").get_by_role("button", name="Send to GitLab").click()  # straight from the editor
+    thread = page.locator('.inset article[aria-label="Discussion started by You"]')
+    thread.get_by_text("Why the sign?").wait_for()
+    page.get_by_role("tab", name="My drafts (0)").wait_for()
+    assert not page.get_by_label("Draft comment").count()
+    thread.get_by_role("button", name="Edit").click()
+    thread.get_by_label("Edit comment").fill("Why the minus sign?")
+    thread.get_by_role("button", name="Save to GitLab").click()
+    thread.get_by_text("Why the minus sign?").wait_for()
+    thread.get_by_role("button", name="Resolve").click()
+    page.locator(".inset").get_by_role("button", name="Resolved discussion by You").wait_for()
+    write_on(page, "new", 7, "saved for later")
+    page.locator(".inset").get_by_role("button", name="Done").click()
+    page.get_by_role("tab", name="My drafts (1)").click()
+    page.get_by_role("complementary", name="Review").get_by_role("button", name="Send to GitLab").click()  # and from the list
+    page.get_by_role("tab", name="My drafts (0)").wait_for()
+    mine = page.locator(".inset .thread").filter(has_text="saved for later")
+    mine.get_by_role("button", name="Delete").click()
+    mine.wait_for(state="hidden")
+    assert [m for m, _ in app.service.demo.requests if m != "GET"] == ["POST", "PUT", "PUT", "POST", "DELETE"]

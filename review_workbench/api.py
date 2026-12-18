@@ -1,4 +1,4 @@
-"""HTTP layer: local request protection, typed routes and static files. One route writes to GitLab: replying to a discussion."""
+"""HTTP layer: local request protection, typed routes and static files. The routes that write to GitLab are the comment and discussion actions marked below."""
 import hmac
 import secrets
 from pathlib import Path
@@ -22,6 +22,7 @@ ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
 Path1 = Annotated[str, Query(min_length=1, max_length=4096)]
 Text = Annotated[str, Field(min_length=1, max_length=100_000, pattern=r"\S")]
 Commit = Annotated[str | None, Query(pattern=r"^[0-9a-f]{40}$")]
+Discussion = Annotated[str, FastPath(pattern=r"^[0-9a-f]{40}$")]
 
 
 class Line(BaseModel):
@@ -125,7 +126,7 @@ def create_app(service: Service, port: int, announce, static: Path | None = None
 
     @app.exception_handler(GitLabError)
     async def gitlab_error(_, e):
-        return error(403 if e.code == "token_cannot_write" else 502, "gitlab_" + e.code, e.message)
+        return error({"token_cannot_write": 403, "rejected": 409}.get(e.code, 502), "gitlab_" + e.code, e.message)
 
     @app.exception_handler(GitError)
     async def git_error(_, e):
@@ -246,8 +247,24 @@ def create_app(service: Service, port: int, announce, static: Path | None = None
         return s.discussions(rev)
 
     @app.post("/api/revisions/{rev}/discussions/{discussion}/reply", status_code=201)
-    def reply(rev: int, discussion: Annotated[str, FastPath(pattern=r"^[0-9a-f]{40}$")], body: Annotated[Text, Body(embed=True)]):
+    def reply(rev: int, discussion: Discussion, body: Annotated[Text, Body(embed=True)]):
         return s.reply(rev, discussion, body)
+
+    @app.put("/api/revisions/{rev}/discussions/{discussion}/resolved", status_code=204)
+    def resolve(rev: int, discussion: Discussion, resolved: Annotated[bool, Body(embed=True)]):
+        s.resolve(rev, discussion, resolved)
+
+    @app.patch("/api/revisions/{rev}/discussions/{discussion}/notes/{note}", status_code=204)
+    def edit_note(rev: int, discussion: Discussion, note: Annotated[int, FastPath(ge=1)], body: Annotated[Text, Body(embed=True)]):
+        s.edit_note(rev, discussion, note, body)
+
+    @app.delete("/api/revisions/{rev}/discussions/{discussion}/notes/{note}", status_code=204)
+    def delete_note(rev: int, discussion: Discussion, note: Annotated[int, FastPath(ge=1)]):
+        s.delete_note(rev, discussion, note)
+
+    @app.post("/api/drafts/{draft_id}/send")
+    def send_draft(draft_id: int):
+        return s.send_draft(draft_id)
 
     @app.put("/api/revisions/{rev}/viewed", status_code=204)
     def viewed(rev: int, path: Annotated[str, Body(max_length=4096)], viewed: Annotated[bool, Body()]):

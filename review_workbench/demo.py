@@ -11,11 +11,14 @@ import subprocess
 import threading
 import zlib
 from pathlib import Path
+
+from .diffmap import parse
 from urllib.parse import parse_qs, unquote, urlsplit
 
 PROJECT = "acme/payments/checkout-service"
 TOKEN = "demo-token-not-a-secret"
-MINA, JONAS, PRIYA = ({"name": n, "username": u} for n, u in (("Mina Okafor", "mokafor"), ("Jonas Weber", "jweber"), ("Priya Raman", "praman")))
+MINA, JONAS, PRIYA = ({"id": i, "name": n, "username": u} for i, (n, u) in enumerate( (("Mina Okafor", "mokafor"), ("Jonas Weber", "jweber"), ("Priya Raman", "praman")), 1))
+YOU = {"id": 99, "name": "You", "username": "you"}
 
 SERVICE = '''package com.acme.checkout.payment;
 
@@ -222,7 +225,8 @@ class Demo:
     public_url = "https://gitlab.demo.example"
 
     def __init__(self, root: Path, new_revision=False):
-        self.repo, self.requests, self.overrides, self.replies = root / "demo-upstream", [], {}, {}
+        self.repo, self.requests, self.overrides = root / "demo-upstream", [], {}
+        self.replies, self.made, self.resolved, self.edits, self.deleted = {}, [], {}, {}, set()  # what was written through the API
         self.remote = f"file://{self.repo}"
         self.v2 = new_revision
         if not (self.repo / "ready").exists():
@@ -320,29 +324,68 @@ class Demo:
             [note(MINA, "This comment was made on an earlier version of the branch.", "08:40", pos(service, new=12) | {"head_sha": "1" * 40}, False)],
             [note(PRIYA, HOSTILE, "09:45")],
         ]
-        out = [dict(id=hashlib.sha1(f"t{i}".encode()).hexdigest(), individual_note=len(t) == 1, notes=t) for i, t in enumerate(threads)]
+        out = [dict(id=hashlib.sha1(f"t{i}".encode()).hexdigest(), individual_note=len(t) == 1, notes=t) for i, t in enumerate(threads)] + [dict(t) for t in self.made]
         for t in out:
-            t["notes"] = t["notes"] + [n | {"position": t["notes"][0]["position"], "resolvable": t["notes"][0]["resolvable"]} for n in self.replies.get(t["id"], [])]
-        return out
+            first = t["notes"][0]
+            notes = t["notes"] + [n | {"position": first["position"], "resolvable": first["resolvable"]} for n in self.replies.get(t["id"], [])]
+            t["notes"] = [n | {"body": self.edits.get(n["id"], n["body"]), "resolved": self.resolved.get(t["id"], n["resolved"]) if n["resolvable"] else False} for n in notes if n["id"] not in self.deleted]
+        return [t for t in out if t["notes"]]
 
-    def post(self, path, data):
-        """The one write the fake server accepts: a reply to a discussion of !42."""
-        m = re.fullmatch(rf"/projects/{re.escape(PROJECT)}/merge_requests/42/discussions/([0-9a-f]{{40}})/notes", path)
+    def write(self, method, path, data):
+        """The writes the fake server accepts, all on !42: comment, reply, resolve, edit and delete."""
+        m = re.fullmatch(rf"/projects/{re.escape(PROJECT)}/merge_requests/42/discussions(?:/([0-9a-f]{{40}}))?(/notes)?(?:/(\d+))?", path)
         if path in self.overrides:
             return self.overrides[path]
-        if not m or m[1] not in {t["id"] for t in self.discussions(42)}:
+        thread = m and m[1] and next((t for t in self.discussions(42) if t["id"] == m[1]), None)
+        if not m or (m[1] and not thread):
             return 404
-        if not str(data.get("body", "")).strip():
+        count = len(self.made) + sum(map(len, self.replies.values()))
+        note = dict(id=700 + count, author=YOU, body=data.get("body"), created_at="2025-12-04T10:00:00Z", updated_at="2025-12-04T10:00:00Z", system=False, resolved=False, resolvable=True, position=None)
+        shape = (method, bool(m[1]), bool(m[2]), bool(m[3]))
+        if shape in (("POST", False, False, False), ("POST", True, True, False), ("PUT", True, True, True)) and not str(data.get("body") or "").strip():
             return 400
-        note = dict(id=700 + sum(map(len, self.replies.values())), author=dict(name="You", username="you"), body=data["body"], created_at="2025-12-04T10:00:00Z", updated_at="2025-12-04T10:00:00Z", system=False, resolved=False)
-        self.replies.setdefault(m[1], []).append(note)
-        return note
+        if shape == ("POST", False, False, False):
+            p = data.get("position")
+            if p and not self.valid(p):
+                return 400
+            self.made.append(dict(id=hashlib.sha1(f"made{count}".encode()).hexdigest(), individual_note=False, notes=[note | {"position": p}]))
+            return self.discussions(42)[-1]
+        if shape == ("POST", True, True, False):
+            self.replies.setdefault(m[1], []).append(note)
+            return note
+        if shape == ("PUT", True, False, False) and isinstance(data.get("resolved"), bool):
+            if not thread["notes"][0]["resolvable"]:
+                return 400
+            self.resolved[m[1]] = data["resolved"]
+            return next(t for t in self.discussions(42) if t["id"] == m[1])
+        mine = m[3] and next((n for n in thread["notes"] if n["id"] == int(m[3])), None)
+        if shape[0] in ("PUT", "DELETE") and shape[1:] == (True, True, True):
+            if not mine:
+                return 404
+            if mine["author"]["id"] != 99:
+                return 403
+            if method == "DELETE":
+                self.deleted.add(mine["id"])
+                return 204
+            self.edits[mine["id"]] = data["body"]
+            return mine | {"body": data["body"]}
+        return 405
+
+    def valid(self, p):
+        """Checks a position the way GitLab is understood to: current SHAs, a line inside the diff, matching line codes."""
+        refs = self.refs(42)
+        entry = next((e for e in self.diffs(42) if (e["old_path"], e["new_path"]) == (p.get("old_path"), p.get("new_path"))), None)
+        rows = {(r.old, r.new): r for r in parse(entry["diff"])} if entry else {}
+        code = lambda r: f"{hashlib.sha1(p['new_path'].encode()).hexdigest()}_{r.old_pos}_{r.new_pos}"  # noqa: E731
+        ends = [(x.get("old_line"), x.get("new_line"), x.get("line_code")) for x in (p.get("line_range") or {}).values()]
+        return (p.get("position_type") == "text" and all(p.get(k) == v for k, v in refs.items()) and (p.get("old_line"), p.get("new_line")) in rows
+                and all((o, n) in rows and code(rows[o, n]) == c for o, n, c in ends))
 
     def answer(self, path):
         if path in self.overrides:
             return self.overrides[path]
         root = f"/projects/{PROJECT}"
-        fixed = {"/personal_access_tokens/self": lambda: dict(scopes=["api"], expires_at="2027-01-01"), root: lambda: dict(id=7, path_with_namespace=PROJECT, ssh_url_to_repo=f"git@gitlab.demo.example:{PROJECT}.git"),
+        fixed = {"/personal_access_tokens/self": lambda: dict(scopes=["api"], user_id=99, expires_at="2027-01-01"), root: lambda: dict(id=7, path_with_namespace=PROJECT, ssh_url_to_repo=f"git@gitlab.demo.example:{PROJECT}.git"),
                  root + "/merge_requests": lambda: [self.mr(42), self.mr(43)]}
         for iid in (42, 43):
             mr, head = f"{root}/merge_requests/{iid}", lambda iid=iid: self.refs(iid)["head_sha"]
@@ -366,15 +409,13 @@ class Demo:
                     data = 401
                 elif self.command == "GET":
                     data = demo.answer(path)
-                elif self.command == "POST":
-                    data = demo.post(path, json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}"))
                 else:
-                    data = 405
+                    data = demo.write(self.command, path, json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}"))
                 following = ""
                 if isinstance(data, list) and "page" in q:
                     n, p = int(q["per_page"][0]), int(q["page"][0])
                     following, data = str(p + 1) if len(data) > n * p else "", data[n * (p - 1):n * p]
-                body = b"{}" if isinstance(data, int) else json.dumps(data).encode()
+                body = b"" if data == 204 else b"{}" if isinstance(data, int) else json.dumps(data).encode()
                 self.send_response(data if isinstance(data, int) else 200)
                 self.send_header("Content-Length", str(len(body)))
                 self.send_header("X-Next-Page", following)

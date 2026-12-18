@@ -15,8 +15,8 @@ export interface Diff { file: ChangedFile; unavailable?: string; old_text: strin
 export interface Preferences { theme: 'system' | 'light' | 'dark'; layout: Layout; font_size: number; left: number; right: number; left_open: boolean; right_open: boolean }
 export interface Status { demo: boolean; url: string | null; ssh_host: string | null; token: boolean; can_remember: boolean }
 export interface MrItem { iid: number; title: string; state: string; draft: boolean; source_branch: string; target_branch: string; updated_at: string; author: Person }
-export interface Draft { id: number; revision_id: number; version: number | null; head_sha: string; path: string | null; start_side: Side; start_line: number; end_side: Side; end_line: number; excerpt: string | null; body: string; created_at: string; updated_at: string }
-export interface Note { id: number; author: Person; created_at: string; edited: boolean; body: string }
+export interface Draft { id: number; revision_id: number; version: number | null; head_sha: string; path: string | null; start_side: Side; start_line: number; end_side: Side; end_line: number; excerpt: string | null; body: string; state: 'local' | 'sending' | 'unknown'; created_at: string; updated_at: string }
+export interface Note { id: number; mine: boolean; author: Person; created_at: string; edited: boolean; body: string }
 export interface Thread { id: string; kind: 'general' | 'inline' | 'outdated' | 'unplaced'; path?: string; line?: number; side?: Side; start_line?: number | null; resolvable: boolean; resolved: boolean; notes: Note[] }
 export interface Hit { path: string; line: number; column: number; text: string }
 export interface Pipelines { pipeline: { id: number; status: string; sha: string; web_url: string } | null; for_this_revision: boolean; jobs_complete: boolean; jobs_problem: string | null; merge_result: boolean; jobs: { id: number; name: string; stage: string; status: string; web_url: string; allow_failure: boolean }[] }

@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef, useState } from 'react'
-import { api, get, type Draft, type Revision, type Side, type Thread } from './api'
+import { api, get, type Draft, type Note, type Revision, type Side, type Thread } from './api'
 import { Markdown } from './Markdown'
 import { Busy, Failure, short, when } from './ui'
 
@@ -28,14 +28,51 @@ function Reply({ thread, rev }: { thread: Thread; rev: Revision }) {
   </div>
 }
 
+/** One comment. Your own can be edited or deleted in GitLab. */
+function NoteView({ note: n, thread, rev }: { note: Note; thread: Thread; rev: Revision }) {
+  const client = useQueryClient(), [text, setText] = useState<string>(), [busy, setBusy] = useState(false), [error, setError] = useState<unknown>(null), url = `/revisions/${rev.id}/discussions/${thread.id}/notes/${n.id}`
+  const run = async (f: () => Promise<unknown>) => { setBusy(true); setError(null); try { await f(); setText(undefined) } catch (e) { setError(e) } setBusy(false); client.invalidateQueries({ queryKey: ['discussions', rev.id] }) }
+  return <div className="note">
+    <header><b>{n.author.name}</b> <span className="hint">{when(n.created_at)}{n.edited && ', edited'}</span>
+      {n.mine && text === undefined && <span className="acts"><button className="quiet" onClick={() => setText(n.body)}>Edit</button><button className="quiet" disabled={busy} onClick={() => confirm('Delete this comment from GitLab? This cannot be undone.') && run(() => api('DELETE', url))}>Delete</button></span>}</header>
+    {text === undefined ? <Markdown text={n.body} /> : <div className="editing">
+      <textarea aria-label="Edit comment" rows={3} value={text} autoFocus disabled={busy} onChange={e => setText(e.target.value)} />
+      <div className="buttons"><button className="primary" disabled={busy || !text.trim()} onClick={() => run(() => api('PATCH', url, { body: text }))}>{busy ? 'Saving…' : 'Save to GitLab'}</button><button disabled={busy} onClick={() => setText(undefined)}>Cancel</button></div></div>}
+    {!!error && <Failure error={error} />}
+  </div>
+}
+
 export function ThreadCard({ thread, rev, canReply }: { thread: Thread; rev: Revision; canReply?: boolean }) {
-  const [open, setOpen] = useState(!thread.resolved), first = thread.notes[0]
+  const [open, setOpen] = useState(!thread.resolved), first = thread.notes[0], client = useQueryClient(), [busy, setBusy] = useState(false), [error, setError] = useState<unknown>(null)
+  const resolve = async () => {
+    setBusy(true); setError(null)
+    try { await api('PUT', `/revisions/${rev.id}/discussions/${thread.id}/resolved`, { resolved: !thread.resolved }) } catch (e) { setError(e) }
+    setBusy(false); client.invalidateQueries({ queryKey: ['discussions', rev.id] })
+  }
   return <article className={'card thread' + (thread.resolved ? ' resolved' : '')} aria-label={`Discussion started by ${first.author.name}`}>
     {thread.resolved && <button className="fold" aria-expanded={open} onClick={() => setOpen(!open)}>{open ? '▾' : '▸'} Resolved discussion by {first.author.name} ({thread.notes.length})</button>}
-    {open && <>{thread.notes.map(n => <div className="note" key={n.id}><header><b>{n.author.name}</b> <span className="hint">{when(n.created_at)}{n.edited && ', edited'}</span></header><Markdown text={n.body} /></div>)}
-      <footer>{canReply ? <Reply thread={thread} rev={rev} /> : <a href={`${rev.mr.web_url}#note_${first.id}`} target="_blank" rel="noopener noreferrer" title="Replying from here needs a token with the api scope">Reply in GitLab</a>}</footer></>}
+    {open && <>{thread.notes.map(n => <NoteView key={n.id} note={n} thread={thread} rev={rev} />)}
+      {!!error && <Failure error={error} />}
+      <footer>{canReply ? <><Reply thread={thread} rev={rev} />{thread.resolvable && <button disabled={busy} onClick={resolve}>{thread.resolved ? 'Reopen' : 'Resolve'}</button>}</>
+        : <a href={`${rev.mr.web_url}#note_${first.id}`} target="_blank" rel="noopener noreferrer" title="Commenting from here needs a token with the api scope">Reply in GitLab</a>}</footer></>}
   </article>
 }
+
+/** Sends one draft to GitLab as a comment. The draft disappears once GitLab confirms it. */
+function SendDraft({ id, rev, before, after, primary }: { id?: number; rev: Revision; before?: () => Promise<number | undefined>; after?: () => void; primary?: boolean }) {
+  const client = useQueryClient(), can = useThreads(rev).data?.can_reply, [busy, setBusy] = useState(false), [error, setError] = useState<unknown>(null)
+  const send = async () => {
+    setBusy(true); setError(null)
+    try {
+      const draft = before ? await before() : id
+      if (draft) { const r = await api<{ warning: string | null }>('POST', `/drafts/${draft}/send`); if (r.warning) alert(r.warning); after?.() }
+    } catch (e) { setError(e) }
+    setBusy(false); client.invalidateQueries({ queryKey: ['drafts'] }); client.invalidateQueries({ queryKey: ['discussions'] })
+  }
+  if (!can) return null
+  return <><button className={primary ? 'primary' : ''} disabled={busy} onClick={send}>{busy ? 'Sending…' : 'Send to GitLab'}</button>{!!error && <div className="wide"><Failure error={error} /></div>}</>
+}
+const Unknown = ({ draft }: { draft: Draft }) => draft.state === 'unknown' ? <p className="notice">GitLab did not confirm this comment. Look for it in Discussions: if it is there, delete this draft. If not, send it again.</p> : null
 
 /** A draft being written. It lives outside the editor component, so redrawing the screen cannot lose it. */
 export interface Writing { id?: number; body: string; saved: string; target?: Target; chain: Promise<boolean>; dropped: boolean }
@@ -72,7 +109,7 @@ export function DraftEditor({ rev, writing: w, onCreated, onClose }: { rev: Revi
     const leave = async () => { if (await flush()) { unsaved.delete(w); removeEventListener('rw-signed-in', again) } else if (gone) setTimeout(leave, 3000) }
     return () => { gone = true; clearTimeout(timer.current); timer.current = 0; leave() }
   }, [])
-  const finish = async () => { if (await flush()) onClose() }
+  const finish = async () => { if (await flush()) onClose() }, canSend = useThreads(rev).data?.can_reply
   const discard = async () => {
     w.dropped = true; await w.chain
     try { if (w.id) { await api('DELETE', `/drafts/${w.id}`); client.invalidateQueries({ queryKey: ['drafts'] }) } onClose() } catch (e) { w.dropped = false; setError(e) }
@@ -81,7 +118,7 @@ export function DraftEditor({ rev, writing: w, onCreated, onClose }: { rev: Revi
     <textarea aria-label="Draft comment" rows={4} value={body} onChange={e => { w.body = e.target.value; setBody(e.target.value) }} placeholder="Write a draft. Markdown works."
       onKeyDown={e => { if (e.key === 'Escape' || (e.key === 'Enter' && (e.metaKey || e.ctrlKey))) { e.preventDefault(); body.trim() || !w.id ? finish() : discard() } }} />
     {!!error && <Failure error={error} retry={flush} />}
-    <div className="buttons"><button className="primary" disabled={!body.trim()} onClick={finish}>Done</button><button onClick={discard}>{w.id ? 'Delete draft' : 'Cancel'}</button>
+    <div className="buttons"><SendDraft rev={rev} primary before={async () => (await flush()) ? w.id : undefined} after={() => { w.dropped = true; onClose() }} /><button className={canSend ? '' : 'primary'} disabled={!body.trim()} onClick={finish}>Done</button><button onClick={discard}>{w.id ? 'Delete draft' : 'Cancel'}</button>
       <span className="hint" role="status">{state === 'saving' ? 'Saving…' : state === 'saved' && body === w.saved ? 'Saved on this computer' : ''}</span></div>
   </div>
 }
@@ -93,12 +130,12 @@ export function DraftCard({ draft, rev, inPanel }: { draft: Draft; rev: Revision
   return <article className="card draft" aria-label={place(draft)}>
     <header><b>{place(draft)}</b> <span className="hint">only on this computer</span></header>
     {inPanel && draft.path && <><p className="mono where">{draft.path}</p><pre className="excerpt">{draft.excerpt}</pre></>}
-    {editing ? <DraftEditor rev={rev} writing={editing} onClose={() => setEditing(null)} /> : <><Markdown text={draft.body} /><div className="buttons"><button onClick={() => setEditing(write({ draft }))}>Edit</button><button onClick={remove}>Delete</button></div></>}
+    {editing ? <DraftEditor rev={rev} writing={editing} onClose={() => setEditing(null)} /> : <><Markdown text={draft.body} /><Unknown draft={draft} /><div className="buttons"><SendDraft id={draft.id} rev={rev} primary /><button onClick={() => setEditing(write({ draft }))}>Edit</button><button onClick={remove}>Delete</button></div></>}
     {!!error && <Failure error={error} />}
   </article>
 }
 export const Composer = ({ rev, target, writing, onCreated, onClose }: { rev: Revision; target: Target; writing: Writing; onCreated: () => void; onClose: () => void }) => (
-  <article className="card draft" aria-label="New draft"><header><b>New draft on {lines(target.start.side === target.end.side ? target.start.line : null, target.end.line)}</b> <span className="hint">only on this computer. Shift-click a line number to cover more lines.</span></header>
+  <article className="card draft" aria-label="New draft"><header><b>New draft on {lines(target.start.side === target.end.side ? target.start.line : null, target.end.line)}</b> <span className="hint">Shift-click a line number to cover more lines.</span></header>
     <DraftEditor rev={rev} writing={writing} onCreated={onCreated} onClose={onClose} /></article>
 )
 
@@ -119,9 +156,9 @@ export function ReviewPanel({ rev, show, setShow, jump }: { rev: Revision; show:
         <ThreadCard thread={t} rev={rev} canReply={threads.data?.can_reply} /></div>)}
     </div> : <div className="scroll list">
       {drafts.error && <Failure error={drafts.error} retry={() => drafts.refetch()} />}
-      <p className="hint">Drafts stay on this computer. This version cannot send them to GitLab; only replies to existing discussions are sent.</p>
+      <p className="hint">Drafts stay on this computer until you send them. Each one is sent separately.</p>
       {writing ? <article className="card draft" aria-label="New general draft"><header><b>New general draft</b></header><DraftEditor rev={rev} writing={writing} onCreated={() => created(n => n + 1)} onClose={() => setWriting(null)} /></article> : <button onClick={() => setWriting(write())}>Write a general draft</button>}
-      {mine.map(d => d.path === null ? <DraftCard key={d.id} draft={d} rev={rev} inPanel /> : <div key={d.id}><button className="where mono" title={d.path} onClick={() => jump(d.path!, { side: d.end_side, line: d.end_line })}>{d.path.split('/').pop()}:{d.end_line}</button><div className="card draft brief"><Markdown text={d.body} /></div></div>)}
+      {mine.map(d => d.path === null ? <DraftCard key={d.id} draft={d} rev={rev} inPanel /> : <div key={d.id}><button className="where mono" title={d.path} onClick={() => jump(d.path!, { side: d.end_side, line: d.end_line })}>{d.path.split('/').pop()}:{d.end_line}</button><div className="card draft"><div className="brief"><Markdown text={d.body} /></div><Unknown draft={d} /><div className="buttons"><SendDraft id={d.id} rev={rev} /></div></div></div>)}
       {!!older.length && <><h2>Written on other versions</h2><p className="hint">These stay with the version they were written on, because the code may have moved since.</p>{older.map(d => <div key={d.id}><p className="where hint">{d.version ? `Version ${d.version}` : short(d.head_sha)}</p><DraftCard draft={d} rev={rev} inPanel /></div>)}</>}
     </div>}
   </aside>

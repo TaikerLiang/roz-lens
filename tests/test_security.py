@@ -141,19 +141,32 @@ def source(*patterns):
     return {p.relative_to(ROOT): p.read_text() for x in patterns for p in ROOT.glob(x)}
 
 
-def test_reply_is_the_only_gitlab_write(app):
+WRITES = {("POST", "/api/revisions/{rev}/discussions/{discussion}/reply"), ("PUT", "/api/revisions/{rev}/discussions/{discussion}/resolved"), ("POST", "/api/drafts/{draft_id}/send"),
+          ("PATCH", "/api/revisions/{rev}/discussions/{discussion}/notes/{note}"), ("DELETE", "/api/revisions/{rev}/discussions/{discussion}/notes/{note}")}
+
+
+def test_gitlab_writes_are_a_fixed_list(app):
     code = source("review_workbench/*.py")
-    client = code[Path("review_workbench/gitlab.py")]
-    assert re.findall(r'method=(.+?), headers', client) == ['"GET" if post is None else "POST"'] and not re.search(r"PUT|PATCH|DELETE", client)
-    assert client.count("self._send(") == 2 and re.findall(r"    def (\w+)", client.split("class WriteClient")[1]) == ["reply"]
-    assert [p for p, t in code.items() if "client(write=True)" in t or "WriteClient)(" in t] == [Path("review_workbench/service.py")]
-    assert code[Path("review_workbench/service.py")].count("client(write=True)") == 1
+    client, service = code[Path("review_workbench/gitlab.py")], code[Path("review_workbench/service.py")]
+    writer = client.split("class WriteClient")[1].split("\ndef ")[0]
+    assert re.findall(r"    def ([a-z]\w*)", writer) == ["reply", "comment", "resolve", "edit", "delete"] and set(re.findall(r'self\._write\("(\w+)"', writer)) == {"POST", "PUT", "DELETE"}
+    assert "/discussions" in writer and not re.search(r"approv|/merge\b|rebase|labels|state_event|draft_notes", writer)
+    assert client.split("class WriteClient")[0].count("self._send(url)") == 1 and "self._write" not in client.split("class WriteClient")[0]  # the read client can only GET
+    assert [p for p, t in code.items() if "client(write=True)" in t or "WriteClient)(" in t] == [Path("review_workbench/service.py")] and service.count("client(write=True)") == 1
     users = {str(p) for p, t in code.items() if re.search(r"\burllib\.request\b|\bhttp\.client\b|\bimport (requests|httpx|socket)\b", t)}
     assert users == {"review_workbench/gitlab.py", "review_workbench/__main__.py"}  # __main__ only binds the local port
     assert {str(p) for p, t in code.items() if "subprocess" in t} == {"review_workbench/git.py", "review_workbench/demo.py"}
     assert "shell=True" not in "".join(code.values()) and not re.search(r"['\"](push|send-pack|receive-pack)\b", code[Path("review_workbench/git.py")])
-    paths = " ".join(r.path for r in app.app.routes)
-    assert not re.search(r"submit|publish|resolve|approv|merge(/| |$)|proxy|exec|\bai\b|lsp", paths) and paths.count("repl") == 1
+    routes = {(m, r.path) for r in app.app.routes if hasattr(r, "methods") for m in r.methods}
+    assert {x for x in routes if re.search(r"send|repl|resolve|discussions/.+/notes|publish|submit|approv|merge(/|$)|proxy|exec|\bai\b|lsp", x[1])} == WRITES
+
+
+def test_reads_never_write(app, api, rev):
+    """Every local route that is not in the list leaves GitLab untouched, whatever is sent to it."""
+    for method, path in sorted({(m, r.path) for r in app.app.routes if hasattr(r, "methods") for m in r.methods} - WRITES):
+        if path not in ("/api/session", "/api/token", "/api/gitlab"):
+            api.request(method, re.sub(r"\{.*?\}", "1", path), json={"body": "x", "path": "README.md", "viewed": True, "project": "acme/payments/checkout-service", "iid": 42})
+    assert {m for m, _ in app.service.demo.requests} == {"GET"}
 
 
 def test_no_ai_lsp_or_remote_assets():

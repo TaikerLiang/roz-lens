@@ -35,7 +35,9 @@ commit_list = lru_cache(64)(git.commits)
 class Service:
     def __init__(self, db, store, tokens, ca_file=None, demo=None):
         self.db, self.store, self.tokens, self.ca_file, self.demo = db, store, tokens, ca_file, demo
-        self._scopes, self._diffs, self._lock = {}, {}, threading.Lock()  # scopes of each token GitLab has confirmed
+        self._scopes, self._diffs, self._lock = {}, {}, threading.Lock()  # what GitLab confirmed about each token
+        with db.write() as c:  # a comment that was being sent when the app stopped may or may not have arrived
+            c.execute("UPDATE draft SET state='unknown' WHERE state='sending'")
 
     # --- setup ---------------------------------------------------------------------------------------------------
     def setting(self, key):
@@ -92,7 +94,7 @@ class Service:
         c = (WriteClient if write else ReadClient)(self.url, token, self.ca_file)
         if token not in self._scopes:  # a remembered token may have changed since it was saved
             self._scopes[token] = c.verify_token()
-        if write and "api" not in self._scopes[token]:
+        if write and "api" not in self._scopes[token]["scopes"]:
             raise GitLabError("token_cannot_write")
         return c
 
@@ -301,6 +303,8 @@ class Service:
 
     def discussions(self, rev_id):
         r, c = self._revision(rev_id), self.client()
+        me = self._scopes[c._token]
+        can_write = "api" in me["scopes"]
         threads, complete = c.pages("mr_discussions", project=r["project"], iid=r["iid"])
         out = []
         for t in threads:
@@ -308,22 +312,66 @@ class Service:
             if notes:
                 resolvable = [n for n in notes if n.get("resolvable")]
                 out.append(dict(id=t["id"], **self._place(r, notes[0].get("position")), resolvable=bool(resolvable), resolved=bool(resolvable) and all(n.get("resolved") for n in resolvable),
-                                notes=[dict(id=n["id"], author=person(n.get("author")), created_at=n["created_at"], edited=n.get("updated_at", n["created_at"]) != n["created_at"], body=n["body"]) for n in notes]))
-        return dict(threads=out, complete=complete, can_reply="api" in self._scopes[c._token])
+                                notes=[dict(id=n["id"], mine=can_write and (n.get("author") or {}).get("id") == me["user_id"] is not None, author=person(n.get("author")), created_at=n["created_at"], edited=n.get("updated_at", n["created_at"]) != n["created_at"], body=n["body"]) for n in notes]))
+        return dict(threads=out, complete=complete, can_reply=can_write)
 
-    def reply(self, rev_id, discussion, body):
-        """The only GitLab write. It happens once per request from the user and is never repeated automatically."""
-        r, result = self._revision(rev_id), "unknown"
+    # --- GitLab writes: each happens once, when the user asks, and is never repeated automatically --------------------
+    def _send(self, r, action, target, call):
+        result = "unknown"
         try:
-            note = self.client(write=True).reply(r["project"], r["iid"], discussion, body)
+            answer = call(self.client(write=True))
             result = "sent"
-            return dict(id=note["id"])
+            return answer
         except GitLabError as e:
             result = "unknown" if e.code == "write_unknown" else "refused: " + e.code
             raise
         finally:
+            with self.db.write() as c:  # what and when, never the text
+                c.execute("INSERT INTO write_log(at, action, target, result) VALUES(?,?,?,?)", (now(), action, f"{r['project']}!{r['iid']} {target}", result))
+
+    def reply(self, rev_id, discussion, body):
+        r = self._revision(rev_id)
+        return dict(id=self._send(r, "reply", f"discussion {discussion}", lambda c: c.reply(r["project"], r["iid"], discussion, body))["id"])
+
+    def resolve(self, rev_id, discussion, resolved):
+        r = self._revision(rev_id)
+        self._send(r, "resolve" if resolved else "reopen", f"discussion {discussion}", lambda c: c.resolve(r["project"], r["iid"], discussion, resolved))
+
+    def edit_note(self, rev_id, discussion, note, body):
+        r = self._revision(rev_id)
+        self._send(r, "edit", f"note {note}", lambda c: c.edit(r["project"], r["iid"], discussion, note, body))
+
+    def delete_note(self, rev_id, discussion, note):
+        r = self._revision(rev_id)
+        self._send(r, "delete", f"note {note}", lambda c: c.delete(r["project"], r["iid"], discussion, note))
+
+    def send_draft(self, draft_id):
+        """Turns one local draft into a GitLab comment. The draft is removed only when GitLab confirms it."""
+        with self.db.write() as c:
+            self._own_draft(c, draft_id)
+            d = dict(c.execute("SELECT * FROM draft WHERE id=?", (draft_id,)).fetchone())
+            if d["state"] == "sending":
+                raise AppError(409, "sending", "This draft is already being sent.")
+            c.execute("UPDATE draft SET state='sending' WHERE id=?", (draft_id,))
+        r, state = self._revision(d["revision_id"]), d["state"]
+        try:
+            position = d["position"] and json.loads(d["position"])
+            if position:  # its lines belong to one version of the merge request
+                refs = self.client().get("mr", project=r["project"], iid=r["iid"])[0].get("diff_refs") or {}
+                if any(refs.get(k) != r[k] for k in ("base_sha", "start_sha", "head_sha")):
+                    raise AppError(409, "stale_revision", "The merge request has changed since this draft was written, so it was not sent. Open the latest version and write it there.")
+            try:
+                made = self._send(r, "comment", f"{d['path']}:{d['end_line']}" if position else "general", lambda c: c.comment(r["project"], r["iid"], d["body"], position))
+            except GitLabError as e:
+                state = "unknown" if e.code == "write_unknown" else "local"
+                raise
+            state = "sent"
+        finally:
             with self.db.write() as c:
-                c.execute("INSERT INTO write_log(at, action, target, result) VALUES(?,?,?,?)", (now(), "reply", f"{r['project']}!{r['iid']} discussion {discussion}", result))
+                c.execute("DELETE FROM draft WHERE id=?" if state == "sent" else "UPDATE draft SET state=? WHERE id=?", (draft_id,) if state == "sent" else (state, draft_id))
+        got = ((made.get("notes") or [{}])[0].get("position") or {}) if position else {}
+        moved = position and any(got.get(k) != position.get(k) for k in ("old_path", "new_path", "old_line", "new_line"))
+        return dict(warning="GitLab stored this comment on a different line than the one you chose. Check it in the discussions." if moved else None)
 
     def _place(self, r, p):
         """Shows a thread inline only when its stored position lands exactly on one of our rows."""
@@ -346,7 +394,7 @@ class Service:
     # --- local drafts and progress ------------------------------------------------------------------------------------
     def drafts(self, rev_id):
         r = self._revision(rev_id)
-        return self.db.all("""SELECT d.id, d.revision_id, v.version, v.head_sha, d.path, d.start_side, d.start_line, d.end_side, d.end_line, d.excerpt, d.body, d.created_at, d.updated_at
+        return self.db.all("""SELECT d.id, d.revision_id, v.version, v.head_sha, d.path, d.start_side, d.start_line, d.end_side, d.end_line, d.excerpt, d.body, d.state, d.created_at, d.updated_at
                               FROM draft d JOIN revision v ON v.id=d.revision_id WHERE v.instance=? AND v.project=? AND v.iid=? ORDER BY d.id""", r["instance"], r["project"], r["iid"])
 
     def add_draft(self, rev_id, body, path=None, start=None, end=None):
@@ -371,7 +419,8 @@ class Service:
     def edit_draft(self, draft_id, body):
         with self.db.write() as c:
             self._own_draft(c, draft_id)
-            c.execute("UPDATE draft SET body=?, updated_at=? WHERE id=?", (body, now(), draft_id))
+            if not c.execute("UPDATE draft SET body=?, updated_at=? WHERE id=? AND state!='sending'", (body, now(), draft_id)).rowcount:
+                raise AppError(409, "sending", "This draft is being sent to GitLab.")
 
     def delete_draft(self, draft_id):
         with self.db.write() as c:
