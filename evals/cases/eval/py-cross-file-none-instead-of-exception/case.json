@@ -1,0 +1,34 @@
+{
+  "id": "py-cross-file-none-instead-of-exception",
+  "split": "eval",
+  "language": "python",
+  "topics": [
+    "cross-file",
+    "backward-compatibility"
+  ],
+  "kind": "cross-file",
+  "labels": "authored",
+  "description": "find_user now returns None instead of raising UserNotFound. An unchanged caller in another file still catches the exception and then uses the result.",
+  "expected": [
+    {
+      "id": "E1",
+      "severity": "medium",
+      "category": "api-compatibility",
+      "summary": "Callers that relied on UserNotFound (send_receipt) now get None and fail with AttributeError on user.email.",
+      "any_of": [
+        {
+          "path": "app/users.py",
+          "line_with": "return None",
+          "before": 1,
+          "after": 0
+        },
+        {
+          "path": "app/notifications.py",
+          "line_with": "mailer.send(user.email",
+          "before": 4,
+          "after": 0
+        }
+      ]
+    }
+  ]
+}

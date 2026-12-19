@@ -1,0 +1,28 @@
+{
+  "id": "py-fastapi-owner-check-dropped",
+  "split": "dev",
+  "language": "python",
+  "topics": [
+    "fastapi",
+    "authorization"
+  ],
+  "kind": "buggy",
+  "labels": "authored",
+  "description": "Extracts a helper that loads an invoice; the read endpoint loses its ownership check while the delete endpoint keeps it.",
+  "expected": [
+    {
+      "id": "E1",
+      "severity": "high",
+      "category": "security",
+      "summary": "read_invoice no longer checks that the invoice belongs to the user: any user can read any invoice by id.",
+      "any_of": [
+        {
+          "path": "app/invoices.py",
+          "line_with": "return load_invoice(db, invoice_id).to_dict()",
+          "before": 1,
+          "after": 0
+        }
+      ]
+    }
+  ]
+}

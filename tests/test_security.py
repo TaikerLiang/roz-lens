@@ -181,10 +181,12 @@ def test_no_ai_or_remote_assets_and_language_servers_only_in_the_sandbox(app, ap
     assert api.get("/api/revisions/1/navigate/definition", params={"path": "tools/reconcile.py", "line": 1, "column": 1}).status_code in (404, 409)
     # Models: no vendor library, one module that talks to them, one place that uses it, and one route that reaches a model (with a fixed sentence).
     assert not re.search(r"openai|anthropic|langchain|litellm", code[Path("pyproject.toml")] + code[Path("frontend/package.json")], re.I)
-    assert [n for n, t in py.items() if "Gateway(" in t and n != "ai.py"] == ["service.py"] and py["service.py"].count("ai.Gateway(") == 1
+    # The app reads a model's key in one place; the evaluation command reads it only for `run --live` (tests/test_evaluate.py).
+    assert sorted(n for n, t in py.items() if "Gateway(" in t and n != "ai.py") == ["evaluate.py", "service.py"] and py["service.py"].count("ai.Gateway(") == 1
+    assert py["evaluate.py"].count("ai.Gateway(") == 1 and "def _model(" in py["evaluate.py"] and "evaluate" not in py["api.py"] + py["service.py"] + py["__main__.py"]
     assert [n for n, t in py.items() if ".ask_model(" in t] == ["service.py"] and py["service.py"].count(".ask_model(") == 1 and "Reply with the single word: ready" in py["service.py"]
     # What a review sends comes from review.py only, through one call in the reviewer; the reviewer gets a model only from the service.
-    assert sorted(n for n, t in py.items() if re.search(r"\.(stream|complete)\(", t) and n != "ai.py") == ["reviewer.py", "service.py"] and py["reviewer.py"].count("gateway.stream(review.messages(") == 1
+    assert sorted(n for n, t in py.items() if re.search(r"\.(stream|complete)\(", t) and n != "ai.py") == ["evaluate.py", "reviewer.py", "service.py"] and py["reviewer.py"].count("gateway.stream(review.messages(") == 1
     assert py["service.py"].count(".complete(") == 1 and not re.search(r"gitlab|WriteClient|send_draft|add_draft|subprocess", py["reviewer.py"])
     assert not re.search(r"\bgit\b|gitlab|subprocess|\bopen\(", py["ai.py"].split('"""', 2)[2])  # the gateway reads no code and no GitLab data by itself
     routes = {(m, r.path) for r in app.app.routes if hasattr(r, "methods") for m in r.methods if "/ai" in r.path}

@@ -1,0 +1,176 @@
+{
+  "retrieved": "2026-12-19",
+  "how": "Read-only GitHub REST GETs without credentials; the merge base comes from the compare endpoint. All eight pull requests were open, so their heads may move: the SHAs here are what is reviewed.",
+  "labels": "none: these cases have no authored ground truth. Human review comments are fetched only as references for adjudication and are never given to a reviewer.",
+  "third_party_code": "Not committed. evals/fetch_public.py downloads the two commits of each case into a cache outside the repository.",
+  "cases": [
+    {
+      "id": "fastapi-14441",
+      "repo": "fastapi/fastapi",
+      "number": 14441,
+      "title": "⚡️Improve caching of callable inspection result",
+      "state_at_retrieval": "open",
+      "base_ref": "master",
+      "head_sha": "3f9c02bb80a988c8551b0c8ffdee1ed29e3f068f",
+      "base_sha": "98b12fe56f97107e71a20fc1cf334ccfa590efb5",
+      "merge_base": "98b12fe56f97107e71a20fc1cf334ccfa590efb5",
+      "files": 1,
+      "additions": 7,
+      "deletions": 12,
+      "review_comments": 0,
+      "conversation_comments": 6,
+      "license": "MIT",
+      "uses": [
+        "small change",
+        "performance"
+      ]
+    },
+    {
+      "id": "fastapi-15220",
+      "repo": "fastapi/fastapi",
+      "number": 15220,
+      "title": "fix: treat empty bearer token as missing credentials in OAuth2 helpers",
+      "state_at_retrieval": "open",
+      "base_ref": "master",
+      "head_sha": "a06c3cf3a25c2b4e8462fa0489668c975b3786d7",
+      "base_sha": "d128a7089a645466b789e32097de125a3b0f8979",
+      "merge_base": "d128a7089a645466b789e32097de125a3b0f8979",
+      "files": 3,
+      "additions": 14,
+      "deletions": 2,
+      "review_comments": 0,
+      "conversation_comments": 4,
+      "license": "MIT",
+      "uses": [
+        "bug fix",
+        "authentication"
+      ]
+    },
+    {
+      "id": "fastapi-16152",
+      "repo": "fastapi/fastapi",
+      "number": 16152,
+      "title": "👷 Optimize cache usage in workflows",
+      "state_at_retrieval": "open",
+      "base_ref": "master",
+      "head_sha": "c64c2f0a058e28d1d7532b594d003568fa50bc2e",
+      "base_sha": "0124309edd2a59c8413716739e267c4f4e6e2d14",
+      "merge_base": "0124309edd2a59c8413716739e267c4f4e6e2d14",
+      "files": 12,
+      "additions": 113,
+      "deletions": 0,
+      "review_comments": 11,
+      "conversation_comments": 6,
+      "license": "MIT",
+      "uses": [
+        "CI configuration",
+        "existing discussion"
+      ]
+    },
+    {
+      "id": "spring-boot-51936",
+      "repo": "spring-projects/spring-boot",
+      "number": 51936,
+      "title": "Use Jackson 3 by default in the Jersey starter",
+      "state_at_retrieval": "open",
+      "base_ref": "main",
+      "head_sha": "5f75cc5edd8e480c68ec54ab01154392863be5e5",
+      "base_sha": "cbbda2b408609f0931e2a88573a3e8bcb0979e27",
+      "merge_base": "cbbda2b408609f0931e2a88573a3e8bcb0979e27",
+      "files": 33,
+      "additions": 544,
+      "deletions": 117,
+      "review_comments": 0,
+      "conversation_comments": 6,
+      "license": "Apache-2.0",
+      "uses": [
+        "large change",
+        "backward compatibility"
+      ]
+    },
+    {
+      "id": "spring-boot-52281",
+      "repo": "spring-projects/spring-boot",
+      "number": 52281,
+      "title": "Support SSL bundle reloading with Jetty",
+      "state_at_retrieval": "open",
+      "base_ref": "main",
+      "head_sha": "39ac18fba8eb0d10b9d81313500df82f7b65ca42",
+      "base_sha": "cbbda2b408609f0931e2a88573a3e8bcb0979e27",
+      "merge_base": "cbbda2b408609f0931e2a88573a3e8bcb0979e27",
+      "files": 13,
+      "additions": 185,
+      "deletions": 2,
+      "review_comments": 2,
+      "conversation_comments": 3,
+      "license": "Apache-2.0",
+      "uses": [
+        "cross-file",
+        "resource management"
+      ]
+    },
+    {
+      "id": "spring-boot-52466",
+      "repo": "spring-projects/spring-boot",
+      "number": 52466,
+      "title": "Generate Logback configurator during AOT processing",
+      "state_at_retrieval": "open",
+      "base_ref": "main",
+      "head_sha": "4dde6f5d6f3a791ae500f84a6bfac0b352a2d203",
+      "base_sha": "6922eaaabe3439c6e2829eab24fc887410a55b7d",
+      "merge_base": "b41597e6b01ec2e55ce6fca6556471381e6adc4f",
+      "files": 12,
+      "additions": 1054,
+      "deletions": 10,
+      "review_comments": 9,
+      "conversation_comments": 4,
+      "license": "Apache-2.0",
+      "uses": [
+        "large change",
+        "code generation"
+      ]
+    },
+    {
+      "id": "trino-32684",
+      "repo": "trinodb/trino",
+      "number": 32684,
+      "title": "Add airlift/classfile foundation and migrate initial utilities",
+      "state_at_retrieval": "open",
+      "base_ref": "master",
+      "head_sha": "72266a2084436711de402671b6dffd72dd921dc9",
+      "base_sha": "f91fdafbfd7e7fec0713a6e07cf1cba01cf1ca44",
+      "merge_base": "0b307099693f28663275921db0e9eb1f80a44d7d",
+      "files": 15,
+      "additions": 1136,
+      "deletions": 187,
+      "review_comments": 104,
+      "conversation_comments": 0,
+      "license": "Apache-2.0",
+      "uses": [
+        "large change",
+        "many review comments"
+      ]
+    },
+    {
+      "id": "trino-32781",
+      "repo": "trinodb/trino",
+      "number": 32781,
+      "title": "Fix BIGINT boundary and overflow bugs in scalar functions",
+      "state_at_retrieval": "open",
+      "base_ref": "master",
+      "head_sha": "2af16ed6506dcbbec6374823833190693b45159c",
+      "base_sha": "e67cc8be5fca0543563e98d98cc903c4ae656716",
+      "merge_base": "d0bbaba855758eae9f3a12b6688e9a3093eb07ec",
+      "files": 6,
+      "additions": 109,
+      "deletions": 20,
+      "review_comments": 14,
+      "conversation_comments": 1,
+      "license": "Apache-2.0",
+      "uses": [
+        "bug fix",
+        "numeric overflow"
+      ]
+    }
+  ]
+}

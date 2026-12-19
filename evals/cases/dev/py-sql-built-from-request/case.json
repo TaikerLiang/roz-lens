@@ -1,0 +1,42 @@
+{
+  "id": "py-sql-built-from-request",
+  "split": "dev",
+  "language": "python",
+  "topics": [
+    "sql",
+    "security"
+  ],
+  "kind": "buggy",
+  "labels": "authored",
+  "description": "Adds a status filter and a sort direction, both taken from the query string and pasted into the SQL text.",
+  "expected": [
+    {
+      "id": "E1",
+      "severity": "high",
+      "category": "security",
+      "summary": "status from the request is formatted into the SQL: SQL injection. Use a parameter.",
+      "any_of": [
+        {
+          "path": "app/repo.py",
+          "line_with": "where += f\" AND status = '{status}'\"",
+          "before": 1,
+          "after": 0
+        }
+      ]
+    },
+    {
+      "id": "E2",
+      "severity": "high",
+      "category": "security",
+      "summary": "direction from the request is pasted into ORDER BY: SQL injection. Allow only asc or desc.",
+      "any_of": [
+        {
+          "path": "app/repo.py",
+          "line_with": "ORDER BY {column} {direction}",
+          "before": 0,
+          "after": 0
+        }
+      ]
+    }
+  ]
+}
