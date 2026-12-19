@@ -1,0 +1,33 @@
+{
+  "id": "py-large-change-unit-bug",
+  "split": "eval",
+  "language": "python",
+  "topics": [
+    "large-change",
+    "error-handling"
+  ],
+  "kind": "large",
+  "labels": "authored",
+  "description": "Raises a timeout in 45 generated service files, and changes retry backoff in one more file so that a delay in seconds is divided by 1000.",
+  "generate": {
+    "path": "services/svc_{i:02d}.py",
+    "files": 45,
+    "blocks": 30
+  },
+  "expected": [
+    {
+      "id": "E1",
+      "severity": "medium",
+      "category": "correctness",
+      "summary": "delay_seconds is divided by 1000, so retries wait milliseconds instead of seconds.",
+      "any_of": [
+        {
+          "path": "services/z_retry.py",
+          "line_with": "time.sleep(delay_seconds * 2 ** attempt / 1000)",
+          "before": 0,
+          "after": 0
+        }
+      ]
+    }
+  ]
+}

@@ -46,10 +46,15 @@ Settings → AI models (its own tab, next to GitLab). Add a model with a name of
 ### Review by a model
 In a merge request, open the **AI** tab on the right and press **Review this version**. The model answers with a short summary and a list of findings.
 
-- What is sent: the changed lines of this version with three lines around each change, and the file paths. Not whole files, and not the merge request's title, description or discussions. Binary files and anything past 200,000 characters are left out, and the tab says which.
+- What is sent: the changed lines of this version with three lines around each change, and the file paths. Not whole files, and not the merge request's title, description or discussions.
+- A large change is sent in parts of up to 200,000 characters, at most 8 per review. The review runs in the background with progress and a **Cancel** button. It lists every changed file that was not fully reviewed, and why (binary, too large, over the limit, or its part failed).
+- Every review is kept. **Review again** adds a new one; pick earlier ones in the list. A review that was running when the app stopped is marked interrupted and is not restarted by itself.
 - A finding shows the file and line. Click it to jump there. **Make a draft** turns it into an ordinary draft on this computer, which you can edit, send or delete. **Dismiss** hides it.
 - Nothing is posted to GitLab by a review. Only a draft you send is.
 - If a line cannot be matched to GitLab's diff, the finding can only become a general draft.
+
+### Measuring review quality
+`python -m review_workbench.evaluate` scores reviews against cases with known problems. It never contacts a model unless you run `run --live` with a request limit and confirm the address. See [AI_REVIEW_EVALUATION.md](AI_REVIEW_EVALUATION.md).
 
 ## Back up and clean up
 ```sh

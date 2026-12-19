@@ -1,0 +1,29 @@
+{
+  "id": "sql-not-null-column-without-default",
+  "split": "eval",
+  "language": "sql",
+  "topics": [
+    "database",
+    "backward-compatibility",
+    "spring-boot"
+  ],
+  "kind": "buggy",
+  "labels": "authored",
+  "description": "A migration adds a NOT NULL column without a default to an existing table, and the entity requires it.",
+  "expected": [
+    {
+      "id": "E1",
+      "severity": "high",
+      "category": "api-compatibility",
+      "summary": "ADD COLUMN ... NOT NULL without a default fails on a table that has rows, and breaks writes from the running old version during deployment.",
+      "any_of": [
+        {
+          "path": "src/main/resources/db/migration/V13__order_region.sql",
+          "line_with": "ALTER TABLE orders ADD COLUMN region",
+          "before": 0,
+          "after": 0
+        }
+      ]
+    }
+  ]
+}
