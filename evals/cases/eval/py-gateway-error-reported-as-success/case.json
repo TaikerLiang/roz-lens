@@ -1,0 +1,28 @@
+{
+  "id": "py-gateway-error-reported-as-success",
+  "split": "eval",
+  "language": "python",
+  "topics": [
+    "error-handling",
+    "payments"
+  ],
+  "kind": "buggy",
+  "labels": "authored",
+  "description": "Catches GatewayError to log it, then falls through and reports the capture as successful.",
+  "expected": [
+    {
+      "id": "E1",
+      "severity": "high",
+      "category": "error-handling",
+      "summary": "After a GatewayError the function still returns status ok: callers treat an uncaptured payment as paid.",
+      "any_of": [
+        {
+          "path": "app/payments.py",
+          "line_with": "return {\"status\": \"ok\", \"receipt\": receipt and receipt.id}",
+          "before": 5,
+          "after": 0
+        }
+      ]
+    }
+  ]
+}

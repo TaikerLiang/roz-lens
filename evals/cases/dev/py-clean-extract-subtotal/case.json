@@ -1,0 +1,12 @@
+{
+  "id": "py-clean-extract-subtotal",
+  "split": "dev",
+  "language": "python",
+  "topics": [
+    "refactoring"
+  ],
+  "kind": "clean",
+  "labels": "authored",
+  "description": "Renames variables, extracts subtotal() and adds a test. Behaviour is unchanged.",
+  "expected": []
+}

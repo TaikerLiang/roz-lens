@@ -1,0 +1,28 @@
+{
+  "id": "java-spring-transactional-self-call",
+  "split": "dev",
+  "language": "java",
+  "topics": [
+    "spring-boot",
+    "transactions"
+  ],
+  "kind": "buggy",
+  "labels": "authored",
+  "description": "Adds importAll, which calls the @Transactional(REQUIRES_NEW) method importOne on this; Spring's proxy is bypassed, so no transaction is started per line.",
+  "expected": [
+    {
+      "id": "E1",
+      "severity": "medium",
+      "category": "transactions",
+      "summary": "importOne is called on this, so its @Transactional(REQUIRES_NEW) proxy is bypassed: lines are not imported in their own transactions.",
+      "any_of": [
+        {
+          "path": "src/main/java/com/acme/orders/OrderImportService.java",
+          "line_with": "importOne(line);",
+          "before": 3,
+          "after": 1
+        }
+      ]
+    }
+  ]
+}

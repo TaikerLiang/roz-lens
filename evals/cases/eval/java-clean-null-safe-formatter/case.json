@@ -1,0 +1,13 @@
+{
+  "id": "java-clean-null-safe-formatter",
+  "split": "eval",
+  "language": "java",
+  "topics": [
+    "refactoring",
+    "tests"
+  ],
+  "kind": "clean",
+  "labels": "authored",
+  "description": "Shows a dash for a missing price instead of throwing, documents it and adds tests. Nothing is wrong.",
+  "expected": []
+}
