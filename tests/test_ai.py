@@ -331,8 +331,37 @@ def test_a_running_review_can_be_cancelled_and_one_cut_off_by_a_stop_is_marked(a
     reviewer.Reviewer(app.service.db, None, None)
     r = api.get(f"/api/ai/runs/{run_id}").json()
     assert (r["status"], r["tasks"][0]["status"]) == ("INTERRUPTED", "INTERRUPTED") and "stopped while this review was running" in r["error"] and len(fake.requests) == 1  # never resumed by itself
+    assert "reviewed" not in {c["state"] for c in r["coverage"]}  # regression: an interrupted run claimed its files were reviewed
     fake.mode, fake.go = "ok", threading.Event()
     assert finished(api, start(api, rev))["status"] == "COMPLETED"
+
+
+def test_coverage_counts_only_answered_requests_whatever_ends_the_run(app, api, rev, fake, monkeypatch):
+    """Regression: coverage was planned as reviewed and corrected only on the normal path, so a run that failed before asking said all was reviewed."""
+    api.put("/api/ai/models/fast", json={"address": fake.address, "model": "model-a", "key": KEY})
+    calls, real = [], app.service.reviewer._gateway
+
+    def removed_after_queueing(name):
+        calls.append(name)
+        if len(calls) > 1:
+            raise reviewer.Refused(404, "no_model", "Add a model in Settings first.")
+        return real(name)
+    monkeypatch.setattr(app.service.reviewer, "_gateway", removed_after_queueing)
+    r = finished(api, start(api, rev))
+    assert r["status"] == "FAILED" and fake.requests == [] and {c["state"] for c in r["coverage"]} == {"not_covered", "skipped"}
+    assert all(c["reason"] for c in r["coverage"])
+    assert app.service._gateway_checked("fast")[0]._timeout == review.READ_TIMEOUT == 300  # reviews may wait longer than the connection test for a thinking model
+
+
+def test_a_run_whose_worker_is_gone_can_still_be_cancelled(app, api, rev, fake):
+    """Regression: if the worker died while a run was active, the run held its version's slot until a restart."""
+    with app.service.db.write() as c:
+        run_id = c.execute("INSERT INTO ai_run(revision_id, base_sha, head_sha, name, address, model, profile, prompt_version, prompt_sha, status, created_at) VALUES(?,?,?,?,?,?,?,?,?,'REVIEWING','x')",
+                           (rev, "a", "b", "fast", fake.address, "model-a", "quick", "diff-1", "x")).lastrowid
+    assert api.post(f"/api/ai/runs/{run_id}/cancel").status_code == 204 and api.get(f"/api/ai/runs/{run_id}").json()["status"] == "CANCELLED"
+    api.put("/api/ai/models/fast", json={"address": fake.address, "model": "model-a", "key": KEY})
+    fake.pieces = ['{"summary": "", "findings": []}']
+    assert finished(api, start(api, rev))["status"] == "COMPLETED"  # the version's slot is free again
 
 
 def test_the_queue_is_bounded_and_a_waiting_review_can_be_cancelled(app, api, rev, fake, monkeypatch):

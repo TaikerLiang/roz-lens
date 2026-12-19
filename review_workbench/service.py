@@ -369,14 +369,14 @@ class Service:
             raise AppError(404, "no_model", "Add a model in Settings first.")
         return m
 
-    def _gateway(self, name):
+    def _gateway(self, name, timeout=120):
         """The one place a model's key is read: for the connection test here, and for reviews in reviewer.py."""
         m = self._ai_model(name)
-        return ai.Gateway(m["address"], self.ai_keys.get("ai:" + m["name"]), m["model"], self.ca_file), m
+        return ai.Gateway(m["address"], self.ai_keys.get("ai:" + m["name"]), m["model"], self.ca_file, timeout), m
 
     def _gateway_checked(self, name):
         try:
-            return self._gateway(name)
+            return self._gateway(name, review.READ_TIMEOUT)
         except AppError as e:
             raise reviewer.Refused(e.status, e.code, e.message) from None
 

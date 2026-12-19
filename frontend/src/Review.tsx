@@ -171,7 +171,7 @@ export function ReviewPanel({ rev, show, setShow, jump }: { rev: Revision; show:
   const mine = (drafts.data ?? []).filter(d => d.revision_id === rev.id && d.id !== writing?.id), older = (drafts.data ?? []).filter(d => d.revision_id !== rev.id)
   return <aside className="side" aria-label="Review">
     <div className="switch" role="tablist"><button role="tab" aria-selected={show === 'discussions'} onClick={() => setShow('discussions')}>Discussions{threads.data && ` (${open} open)`}</button><button role="tab" aria-selected={show === 'drafts'} onClick={() => setShow('drafts')}>My drafts{drafts.data && ` (${drafts.data.length})`}</button><button role="tab" aria-selected={show === 'ai'} onClick={() => setShow('ai')}>AI</button></div>
-    {show === 'ai' ? <AiReview rev={rev} jump={jump} /> : show === 'discussions' ? <div className="scroll list">
+    {show === 'ai' ? <AiReview key={rev.id} rev={rev} jump={jump} /> : show === 'discussions' ? <div className="scroll list">
       <div className="listbar"><label className="check"><input type="checkbox" checked={hide} onChange={e => setHide(e.target.checked)} /> Hide resolved</label><button onClick={() => threads.refetch()} disabled={threads.isFetching}>Refresh</button></div>
       {threads.error && <Failure error={threads.error} retry={() => threads.refetch()} />}{threads.isPending && <Busy>Loading discussions…</Busy>}
       {threads.isSuccess && !all.length && <p className="hint">No discussions yet.</p>}

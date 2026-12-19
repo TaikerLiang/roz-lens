@@ -7,6 +7,7 @@ import re
 from dataclasses import dataclass, field
 
 CONTEXT, MAX_FINDINGS = 3, 50  # lines around a change, findings kept from one answer
+READ_TIMEOUT = 300  # seconds a review may wait for the next bytes of an answer: models may think silently before answering
 CATEGORIES = ("correctness", "security", "concurrency", "transactions", "error-handling", "data-integrity", "api-compatibility", "performance", "resources", "tests", "other")
 INSTRUCTIONS = """You are reviewing the changes of a merge request for an experienced developer.
 
@@ -129,6 +130,17 @@ def plan(changes, profile):
         if cover["state"] == "dropped":
             cover["state"] = "partly" if cover["parts"] else "not_covered"
     return parts, coverage
+
+
+def settle(coverage, answered):
+    """The planned coverage, corrected by which requests were answered: a file counts as reviewed only if every request carrying it was."""
+    out = []
+    for c in coverage:
+        c = dict(c)
+        if c["state"] in ("reviewed", "partly") and not set(c["parts"]) <= set(answered):
+            c.update(state="partly" if set(c["parts"]) & set(answered) else "not_covered", reason=c["reason"] or "A request carrying it was not answered.")
+        out.append(c)
+    return out
 
 
 def messages(part, number=1, total=1, version="diff-1"):

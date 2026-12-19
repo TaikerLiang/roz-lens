@@ -76,13 +76,16 @@ class Reviewer:
             row = c.execute("SELECT status FROM ai_run WHERE id=?", (run_id,)).fetchone()
             if not row or row[0] not in ACTIVE:
                 raise Refused(409, "not_running", "This review is not running.")
-            if row[0] == "QUEUED":
-                c.execute("UPDATE ai_run SET status='CANCELLED', finished_at=? WHERE id=? AND status='QUEUED'", (now(), run_id))
             c.execute("UPDATE ai_run SET cancel=1 WHERE id=?", (run_id,))
         with self._lock:
-            event, stream = self._events.get(run_id), self._streams.get(run_id)
+            event = self._events.get(run_id)
         if event:
-            event.set()
+            event.set()  # first, so a request that starts now sees it
+        with self.db.write() as c:  # waiting, or nothing is working on it any more (its worker failed): it ends here
+            c.execute(f"UPDATE ai_run SET status='CANCELLED', finished_at=? WHERE id=? AND (status='QUEUED' OR (? AND status IN {ACTIVE}))", (now(), run_id, event is None))
+            c.execute("UPDATE ai_task SET status='CANCELLED' WHERE run_id=? AND status IN ('QUEUED', 'RUNNING') AND (SELECT status FROM ai_run WHERE id=?)='CANCELLED'", (run_id, run_id))
+        with self._lock:
+            stream = self._streams.get(run_id)
         if stream:
             stream.close()  # stops the model's answer now; a request still waiting for its first byte stops when it arrives or times out
 
@@ -96,11 +99,13 @@ class Reviewer:
         r = self.db.one("SELECT * FROM ai_run WHERE id=?", run_id)
         if not r:
             return None
-        r["coverage"], r["budget"] = json.loads(r["coverage"]), json.loads(r["budget"])
+        r["budget"] = json.loads(r["budget"])
         r["tasks"] = self.db.all("SELECT id, seq, files, manifest, chars, estimated_tokens, status, received, model_reported, input_tokens, output_tokens, finish, dropped, ms, error FROM ai_task WHERE run_id=? ORDER BY seq", run_id)
         for t in r["tasks"]:
             t["files"], t["manifest"] = json.loads(t["files"]), json.loads(t["manifest"])
         done = [t for t in r["tasks"] if t["status"] == "DONE"]
+        planned = json.loads(r["coverage"])  # what was planned; while running it is shown as such, afterwards only answered requests count
+        r["coverage"] = planned if r["status"] in ACTIVE else review.settle(planned, {t["seq"] for t in done})
         r["usage"] = {k: sum(t[k + "_tokens"] for t in done) if done and all(t[k + "_tokens"] is not None for t in done) else None for k in ("input", "output")}
         r["findings"] = self.db.all("SELECT id, task_id, path, line, inline, shown, category, severity, title, body, state, draft_id FROM ai_finding WHERE run_id=? ORDER BY id", run_id)
         return r
@@ -113,7 +118,10 @@ class Reviewer:
                 self._execute(run_id)
             except Exception as e:  # never leave a run looking alive; the text of an error can quote code, so only its kind is logged
                 log.error("review %s failed: %s", run_id, type(e).__name__)
-                self._finish(run_id, "FAILED", "Something went wrong while reviewing. Try again.")
+                try:
+                    self._finish(run_id, "FAILED", "Something went wrong while reviewing. Try again.")
+                except Exception as e2:  # the run stays active; cancel() can still end it, since no worker holds it any more
+                    log.error("review %s could not be marked failed: %s", run_id, type(e2).__name__)
             finally:
                 with self._lock:
                     self._events.pop(run_id, None)
@@ -176,14 +184,9 @@ class Reviewer:
             except ai.AIError as e:
                 failures.append(e)
                 self._task(task_id, status="FAILED", error=e.message, finished_at=now())
-        with self.db.write() as c:  # what was really reviewed: a file counts only when every request that carried it was answered
-            state = dict(c.execute("SELECT seq, status FROM ai_task WHERE run_id=?", (run_id,)).fetchall())
-            for cover in coverage:
-                answered = [n for n in cover["parts"] if state.get(n) == "DONE"]
-                if cover["state"] in ("reviewed", "partly") and len(answered) < len(cover["parts"]):
-                    cover.update(state="partly" if answered else "not_covered", reason=cover["reason"] or "A request carrying it was not answered.")
-            c.execute("UPDATE ai_run SET coverage=?, summary=? WHERE id=?", (json.dumps(coverage), "\n\n".join(summaries), run_id))
-        done = sum(1 for s in state.values() if s == "DONE")
+        with self.db.write() as c:
+            c.execute("UPDATE ai_run SET summary=? WHERE id=?", ("\n\n".join(summaries), run_id))
+            done = c.execute("SELECT COUNT(*) FROM ai_task WHERE run_id=? AND status='DONE'", (run_id,)).fetchone()[0]
         if cancelled:
             return self._finish(run_id, "CANCELLED")
         error = failures[0].message if failures else None
