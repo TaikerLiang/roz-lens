@@ -194,7 +194,7 @@ def test_a_leak_in_an_answer_that_is_not_a_review_still_counts(tmp_path):
 
 def _judged(result, verdicts):
     """An adjudication file giving each finding of `result`, in order, a (verdict, expected problem) pair."""
-    return {"reviews": {evaluate.review_id(result): {"findings": {evaluate.key(f): {"verdict": v, "expected": e} for f, (v, e) in zip(result["findings"], verdicts)}}}}
+    return {"reviews": {evaluate.review_id(result): {"findings": {k: {"verdict": v, "expected": e} for k, (v, e) in zip(evaluate.keys(result["findings"]), verdicts)}}}}
 
 
 def test_human_verdicts_are_reported_apart_from_the_location_proxy(tmp_path):
@@ -286,3 +286,20 @@ def test_a_live_run_records_what_is_needed_to_reproduce_it(tmp_path, monkeypatch
     assert [r["repeat"] for r in results] == [0, 1] and results[0]["head_tree"] == results[1]["head_tree"] and results[0]["parts"][0]["answer"]
     report = evaluate.report([out])
     assert "provider-model-7" in report and "Location proxy" in report and "Not adjudicated" not in report and "Known limitations" in report
+
+
+def test_a_finding_repeated_word_for_word_is_judged_per_occurrence(tmp_path):
+    """Regression (PR #7 review): two identical findings shared one key, so the second could not be marked DUPLICATE."""
+    case = next(c for c in evaluate.load("dev") if c["id"] == "py-sql-built-from-request")
+    (path, lo, _), = case["resolved"][0]["places"]
+    same = dict(path=path, line=lo, severity="high", title="SQL injection", comment="status is formatted into the SQL.")
+    result = evaluate.review_case(case, "A", lambda m, x: ai.Reply(text=json.dumps({"summary": "", "findings": [same, same]}), finish="stop"), tmp_path / "r")
+    first, second = evaluate.keys(result["findings"])
+    assert second == first + "#2"
+    out = tmp_path / "results"
+    out.mkdir()
+    (out / "run.json").write_text(json.dumps({"split": "dev"}))
+    (out / f"{case['id']}.0.json").write_text(json.dumps(result))
+    assert list(json.loads(evaluate.adjudication_form(out).read_text())["reviews"][f"{case['id']}.0"]["findings"]) == [first, second]
+    h = evaluate.summarize([evaluate.score(case, result, _judged(result, [("CORRECT", "E1"), ("DUPLICATE", "E1")]))])["human"]
+    assert (h["precision_strict"], h["duplicate_rate"]) == (0.5, 0.5)

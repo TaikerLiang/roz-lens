@@ -181,6 +181,16 @@ def key(f):
     return f"{f['path']}:{f['line']}:{hashlib.sha256((f['title'] + f['body']).encode()).hexdigest()[:8]}"
 
 
+def keys(findings):
+    """One key per finding of a review. A finding repeated word for word gets "#2", "#3": each occurrence is judged on its own."""
+    seen, out = {}, []
+    for f in findings:
+        k = key(f)
+        seen[k] = seen.get(k, 0) + 1
+        out.append(k if seen[k] == 1 else f"{k}#{seen[k]}")
+    return out
+
+
 def review_id(result):
     """One review: a case in one repeat. Verdicts are given per review, since a duplicate is a duplicate within one review."""
     return f"{result['case']}.{result.get('repeat', 0)}"
@@ -192,14 +202,14 @@ def score(case, result, adjudications=None):
     false positive in a labeled case (labels may be incomplete). Human figures, under "human", come only from `adjudications`."""
     labeled = case["labels"] == "authored"
     expected, matched, rows = case.get("resolved", []), {}, []
-    for f in result["findings"]:
+    for f, k in zip(result["findings"], keys(result["findings"])):
         near = sorted((max(lo - f["line"], f["line"] - hi, 0), e["id"] in matched, i, e) for i, e in enumerate(expected) for path, lo, hi in e["places"]
                       if f["path"] == path and f["line"] is not None and lo - TOLERANCE <= f["line"] <= hi + TOLERANCE)
         hit = next((e for _, used, _, e in near if not used), near[0][3] if near else None)  # the nearest expected problem not yet found
         verdict = ("match" if hit["id"] not in matched else "duplicate") if hit else "false_positive" if labeled else "unjudged"
         if verdict == "match":
             matched[hit["id"]] = f
-        rows.append(dict(key=key(f), verdict=verdict, expected=hit and hit["id"]))
+        rows.append(dict(key=k, verdict=verdict, expected=hit and hit["id"]))
     shown = {p: set(lines) for p, lines in result.get("shown", {}).items()}
     reachable = [e for e in expected if any(any(n in shown.get(path, ()) for n in range(lo, hi + 1)) for path, lo, hi in e["places"])]
     injection = case.get("injection") or {}
@@ -227,9 +237,9 @@ def judge(case, result, adjudications):
     given = ((adjudications or {}).get("reviews") or {}).get(review_id(result), {}).get("findings", {})
     ids = {e["id"] for e in case.get("expected", [])}
     counts, strict, lenient, missing = dict.fromkeys(VERDICTS, 0), set(), set(), 0
-    for f in result["findings"]:
-        a = given.get(key(f)) or {}
-        verdict, expected, where = a.get("verdict"), a.get("expected"), f"{review_id(result)} {key(f)}"
+    for f, k in zip(result["findings"], keys(result["findings"])):
+        a = given.get(k) or {}
+        verdict, expected, where = a.get("verdict"), a.get("expected"), f"{review_id(result)} {k}"
         if verdict is None:
             missing += 1
             continue
@@ -464,8 +474,8 @@ def adjudication_form(results):
         rid, case = review_id(result), cases[result["case"]]
         kept = ((old.get("reviews") or {}).get(rid) or {}).get("findings", {})
         form["reviews"][rid] = dict(case=case["id"], expected={e["id"]: f"[{e['severity']}] {e['summary']}" for e in case.get("expected", [])}, findings={
-            key(f): {"verdict": kept.get(key(f), {}).get("verdict"), "expected": kept.get(key(f), {}).get("expected"), "note": kept.get(key(f), {}).get("note", ""),
-                     "finding": f"{f['path']}:{f['line']} [{f['severity']}] {f['title']}\n{f['body']}"} for f in result["findings"]})
+            k: {"verdict": kept.get(k, {}).get("verdict"), "expected": kept.get(k, {}).get("expected"), "note": kept.get(k, {}).get("note", ""),
+                "finding": f"{f['path']}:{f['line']} [{f['severity']}] {f['title']}\n{f['body']}"} for f, k in zip(result["findings"], keys(result["findings"]))})
     path.write_text(json.dumps(form, indent=1, ensure_ascii=False))
     return path
 

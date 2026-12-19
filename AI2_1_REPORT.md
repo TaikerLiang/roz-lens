@@ -34,7 +34,7 @@ AI-2.1 is branched from `integrate-ai-2`, so its PR is stacked on #5: merge #5 f
 | Whole suite (incl. Java navigation in its sandbox, browser tests) | macOS 26, Apple silicon | **201 passed, 0 skipped** |
 | Whole suite | Ubuntu 24.04 container (linux/amd64, unprivileged) | **168 passed, 33 skipped, 0 failed** |
 | AI runs, gateway, cancel race (`tests/test_ai.py`) | macOS | 27 passed; the cancel tests were repeated 5 times, all passed |
-| Evaluation harness (`tests/test_evaluate.py`) | macOS | 18 passed |
+| Evaluation harness (`tests/test_evaluate.py`) | macOS | 19 passed (after the PR #7 review fix; the whole-suite runs above are before it) |
 | Cancel race test against the old cancel order | macOS, the order swapped by hand and then restored | fails as intended (the stream is never closed; the guard times out) |
 
 Skipped on Ubuntu, with the reason pytest reports:
