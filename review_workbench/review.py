@@ -101,12 +101,16 @@ def plan(changes, profile):
         coverage.append(dict(path=c.path, state="reviewed", reason=None, parts=[]))
         pieces, piece, size = [], [], 0
         room = profile.part_chars - len(c.path) - 80  # the file's header
-        for line in lines:
+        segments = []  # a line longer than a request is sent in segments, never cut: the rest goes on as "(continued)" lines
+        for text, number in lines:
+            step = room - 20
+            segments += [(text, number)] if len(text) <= room else [(text[i:i + step] if i == 0 else "       (continued) " + text[i:i + step], number) for i in range(0, len(text), step)]
+        for line in segments:
             if piece and size + len(line[0]) + 1 > room:
                 pieces.append(piece)
                 piece, size = [], 0
-            piece.append((line[0][:room], line[1]))
-            size += min(len(line[0]), room) + 1
+            piece.append(line)
+            size += len(line[0]) + 1
         pieces.append(piece)
         for i, piece in enumerate(pieces):
             label = f" ({c.status}, piece {i + 1} of {len(pieces)})" if len(pieces) > 1 else f" ({c.status})"

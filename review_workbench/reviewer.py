@@ -243,7 +243,7 @@ class Reviewer:
             for f in parsed["findings"]:
                 if f["path"] in part.files:  # a finding about a file this request did not carry cannot be checked, so it is not kept
                     c.execute("""INSERT INTO ai_finding(run_id, task_id, path, line, inline, shown, category, severity, title, body) VALUES(?,?,?,?,?,?,?,?,?,?)""",
-                              (run["id"], task_id, f["path"], f["line"], int(f["line"] in anchors.get(f["path"], ())), int(f["line"] in part.shown.get(f["path"], ())),
+                              (run["id"], task_id, f["path"], f["line"], int(f["line"] in anchors.get(f["path"], ()) and f["line"] in part.shown.get(f["path"], ())), int(f["line"] in part.shown.get(f["path"], ())),
                                f["category"], f["severity"], f["title"], f["body"]))
             c.execute("UPDATE ai_task SET status='DONE', finished_at=?, dropped=? WHERE id=?",
                       (now(), sum(1 for f in parsed["findings"] if f["path"] not in part.files), task_id))

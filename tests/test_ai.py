@@ -417,3 +417,29 @@ def test_streams_ask_for_usage_unless_the_service_refuses(gateway, fake):
     fake.mode = "old_stream"
     s = gateway.stream(ASK)
     assert list(s) == ["Hel", "lo ", "there"] and s.reply.usage == {} and [("stream_options" in b) for _, _, b in fake.requests] == [True, False]
+
+
+def test_a_line_longer_than_a_request_is_sent_whole_in_segments():
+    """Regression (PR #3 review): a changed line longer than the budget lost its tail while the file was reported as reviewed."""
+    from review_workbench.diffmap import Row
+    long = "x" * 9000 + "THE-END"
+    parts, coverage = review.plan([review.Change("min.js", "modified", [Row("add", None, 1, long, 0, 0)])], review.Profile("t", "diff-1", 4000, 8, 100))
+    sent = "".join(p.text for p in parts)
+    assert len(parts) == 3 and all(len(p.text) <= 4000 for p in parts) and "THE-END" in sent and sent.count("x") == 9000
+    assert sent.count("(continued) ") == 2 and coverage == [{"path": "min.js", "state": "reviewed", "reason": None, "parts": [1, 2, 3]}]
+    assert review.settle(coverage, {1, 2})[0]["state"] == "partly"
+
+
+def test_an_inline_place_needs_a_line_the_request_showed(app, api, rev, fake, monkeypatch):
+    """Regression (PR #3 review): a finding citing a GitLab anchor from another piece of a split file got an inline place."""
+    api.put("/api/ai/models/fast", json={"address": fake.address, "model": "model-a", "key": KEY})
+    monkeypatch.setitem(review.PROFILES, "quick", review.Profile("quick", "diff-1", 1500, 8, 1000))
+    changes = app.service._review_changes(rev)
+    parts, _ = review.plan(changes, review.PROFILES["quick"])
+    anchors = next(c.anchors for c in changes if c.path == JAVA)
+    first = next(i for i, p in enumerate(parts) if JAVA in p.files)
+    elsewhere = next(n for n in sorted(anchors) if n not in parts[first].shown[JAVA])
+    here = next(n for n in sorted(parts[first].shown[JAVA]) if n in anchors)
+    fake.answers = [json.dumps({"summary": "", "findings": [{"path": JAVA, "line": n, "comment": str(n)} for n in (here, elsewhere)]}) if i == first else '{"summary": "", "findings": []}' for i in range(len(parts))]
+    r = finished(api, start(api, rev))
+    assert [(f["line"], f["inline"], f["shown"]) for f in r["findings"]] == [(here, 1, 1), (elsewhere, 0, 0)]
