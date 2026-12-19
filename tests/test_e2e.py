@@ -592,7 +592,8 @@ def test_ai_review_in_the_side_panel(app, visit):
         fake.pieces = [json.dumps(ANSWER)]
         page.get_by_role("button", name="Review this version").click()
         page.get_by_text("Adds retries to payments.").wait_for()
-        page.get_by_text("Not sent, because they are too large or not text: src/main/resources/logo.png").wait_for()
+        page.get_by_text("11 of 13 changed files were reviewed.").click()
+        page.get_by_text("src/main/resources/logo.png: not reviewed. This is a binary file.").wait_for()
         assert page.locator(".finding").count() == 3 and page.get_by_text("rates.csv:1 cannot be matched to a line here").count() == 1
         page.get_by_role("button", name="PaymentService.java:18").click()  # jumps to the line
         page.get_by_role("tab", name="PaymentService.java", selected=True).wait_for()
@@ -604,5 +605,14 @@ def test_ai_review_in_the_side_panel(app, visit):
         page.get_by_text("Far away — dismissed").wait_for()
         assert page.locator(".finding").count() == 1 and len(fake.requests) == 1 and {m for m, _ in app.service.demo.requests} <= {"GET"}
         assert JAVA in fake.requests[0][2]["messages"][1]["content"]
+        fake.mode, fake.pieces = "slow", ['{"summary": ', '"Second.", "findings": []}']  # a second review is kept beside the first, and can be cancelled
+        page.get_by_role("button", name="Review again").click()
+        page.get_by_text("receiving the answer").wait_for()
+        page.get_by_role("button", name="Cancel").click()
+        page.get_by_role("status").get_by_text("Cancelled ·").wait_for()
+        which = page.get_by_role("combobox", name="Which review")
+        which.select_option(index=1)
+        page.get_by_text("Adds retries to payments.").wait_for()
+        assert page.locator(".finding").count() == 1
     finally:
         fake.close()

@@ -206,14 +206,22 @@ def create_app(service: Service, port: int, announce, static: Path | None = None
     def ai_default(name: Annotated[str, Body(embed=True, pattern=r"^[A-Za-z0-9][A-Za-z0-9 ._\-]{0,39}$")]):
         s.set_ai_default(name)
 
-    # A review by a model: sends this version's changed lines, and only when the user asks.
-    @app.get("/api/revisions/{rev}/ai/review")
-    def ai_review(rev: int):
-        return s.ai_review(rev)
+    # Reviews by a model: each is a run that is kept. Starting one sends this version's changed lines, and only when the user asks.
+    @app.get("/api/revisions/{rev}/ai/runs")
+    def ai_runs(rev: int):
+        return s.ai_runs(rev)
 
-    @app.post("/api/revisions/{rev}/ai/review")
-    def run_ai_review(rev: int, name: Annotated[str, Body(embed=True, pattern=r"^[A-Za-z0-9][A-Za-z0-9 ._\-]{0,39}$")]):
-        return s.run_ai_review(rev, name)
+    @app.post("/api/revisions/{rev}/ai/runs", status_code=202)
+    def start_ai_run(rev: int, name: Annotated[str, Body(pattern=r"^[A-Za-z0-9][A-Za-z0-9 ._\-]{0,39}$")], profile: Annotated[Literal["quick"], Body()] = "quick"):
+        return s.start_ai_run(rev, name, profile)
+
+    @app.get("/api/ai/runs/{run}")
+    def ai_run(run: int):
+        return s.ai_run(run)
+
+    @app.post("/api/ai/runs/{run}/cancel", status_code=204)
+    def cancel_ai_run(run: int):
+        s.cancel_ai_run(run)
 
     @app.post("/api/ai/findings/{finding}/draft", status_code=201)
     def draft_ai_finding(finding: int):
