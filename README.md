@@ -42,7 +42,14 @@ Settings → AI models (its own tab, next to GitLab). Add a model with a name of
 - You can add several models, for example from different providers or through one internal gateway, and choose the default.
 - A key is kept in this computer's secure credential store, or in memory until the app stops. It is never written to a file or the database. If you change a model's address, enter its key again.
 - Whatever a model is later asked to review is sent to its address. Add only services your company allows.
-- Nothing uses these models yet except Test. Review features come next.
+
+### Review by a model
+In a merge request, open the **AI** tab on the right and press **Review this version**. The model answers with a short summary and a list of findings.
+
+- What is sent: the changed lines of this version with three lines around each change, and the file paths. Not whole files, and not the merge request's title, description or discussions. Binary files and anything past 200,000 characters are left out, and the tab says which.
+- A finding shows the file and line. Click it to jump there. **Make a draft** turns it into an ordinary draft on this computer, which you can edit, send or delete. **Dismiss** hides it.
+- Nothing is posted to GitLab by a review. Only a draft you send is.
+- If a line cannot be matched to GitLab's diff, the finding can only become a general draft.
 
 ## Back up and clean up
 ```sh

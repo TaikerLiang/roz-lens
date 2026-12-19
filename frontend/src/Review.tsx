@@ -1,5 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef, useState } from 'react'
+import { AiReview } from './Ai'
 import { api, get, type Draft, type Note, type Preferences, type Revision, type Side, type Thread } from './api'
 import { Markdown } from './Markdown'
 import { Busy, Failure, short, when } from './ui'
@@ -164,13 +165,13 @@ export const Composer = ({ rev, target, writing, onCreated, onClose }: { rev: Re
     <DraftEditor rev={rev} writing={writing} onCreated={onCreated} onClose={onClose} /></article>
 )
 
-export function ReviewPanel({ rev, show, setShow, jump }: { rev: Revision; show: 'discussions' | 'drafts'; setShow: (s: 'discussions' | 'drafts') => void; jump: (path: string, at: At) => void }) {
+export function ReviewPanel({ rev, show, setShow, jump }: { rev: Revision; show: 'discussions' | 'drafts' | 'ai'; setShow: (s: 'discussions' | 'drafts' | 'ai') => void; jump: (path: string, at: At) => void }) {
   const threads = useThreads(rev), drafts = useDrafts(rev), [writing, setWriting] = useState<Writing | null>(null), [, created] = useState(0), [hide, setHide] = useState(false)
   const all = threads.data?.threads ?? [], open = all.filter(t => t.resolvable && !t.resolved).length
   const mine = (drafts.data ?? []).filter(d => d.revision_id === rev.id && d.id !== writing?.id), older = (drafts.data ?? []).filter(d => d.revision_id !== rev.id)
   return <aside className="side" aria-label="Review">
-    <div className="switch" role="tablist"><button role="tab" aria-selected={show === 'discussions'} onClick={() => setShow('discussions')}>Discussions{threads.data && ` (${open} open)`}</button><button role="tab" aria-selected={show === 'drafts'} onClick={() => setShow('drafts')}>My drafts{drafts.data && ` (${drafts.data.length})`}</button></div>
-    {show === 'discussions' ? <div className="scroll list">
+    <div className="switch" role="tablist"><button role="tab" aria-selected={show === 'discussions'} onClick={() => setShow('discussions')}>Discussions{threads.data && ` (${open} open)`}</button><button role="tab" aria-selected={show === 'drafts'} onClick={() => setShow('drafts')}>My drafts{drafts.data && ` (${drafts.data.length})`}</button><button role="tab" aria-selected={show === 'ai'} onClick={() => setShow('ai')}>AI</button></div>
+    {show === 'ai' ? <AiReview rev={rev} jump={jump} /> : show === 'discussions' ? <div className="scroll list">
       <div className="listbar"><label className="check"><input type="checkbox" checked={hide} onChange={e => setHide(e.target.checked)} /> Hide resolved</label><button onClick={() => threads.refetch()} disabled={threads.isFetching}>Refresh</button></div>
       {threads.error && <Failure error={threads.error} retry={() => threads.refetch()} />}{threads.isPending && <Busy>Loading discussions…</Busy>}
       {threads.isSuccess && !all.length && <p className="hint">No discussions yet.</p>}

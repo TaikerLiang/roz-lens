@@ -1,7 +1,8 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState, type FormEvent } from 'react'
-import { api, get } from './api'
-import { Failure } from './ui'
+import { api, get, type Revision } from './api'
+import { Markdown } from './Markdown'
+import { Busy, Failure, when } from './ui'
 
 interface Model { name: string; address: string; model: string; key: boolean; default: boolean }
 interface Tested { reply: string; model: string | null; ms: number }
@@ -50,4 +51,44 @@ export function AiModels() {
     </form> : <div className="buttons"><button disabled={list.data.models.length >= 20} onClick={() => { setError(null); setForm({ ...blank, remember: list.data.can_remember }) }}>Add a model</button></div>}
     {!!error && <Failure error={error} />}
   </section>
+}
+
+interface Finding { id: number; path: string; line: number | null; inline: number; severity: 'high' | 'medium' | 'low'; title: string; body: string; state: 'open' | 'drafted' | 'dismissed' }
+interface AiReviewed { name: string; at: string; summary: string; left_out: string[]; findings: Finding[] }
+
+/** A review of this version by a model. It is asked only when the button is pressed, and what it says stays here until you make a draft of it. */
+export function AiReview({ rev, jump }: { rev: Revision; jump: (path: string, at: { side: 'new'; line: number }) => void }) {
+  const client = useQueryClient(), key = ['ai-review', rev.id]
+  const models = useQuery({ queryKey: ['ai-models'], queryFn: () => get<{ models: Model[] }>('/ai/models') }), review = useQuery({ queryKey: key, queryFn: () => get<{ review: AiReviewed | null }>(`/revisions/${rev.id}/ai/review`) })
+  const [chosen, setChosen] = useState(''), [busy, setBusy] = useState(false), [error, setError] = useState<unknown>(null), [closed, setClosed] = useState(false)
+  const usable = (models.data?.models ?? []).filter(m => m.key), model = usable.find(m => m.name === chosen) ?? usable.find(m => m.default) ?? usable[0], r = review.data?.review
+  const ask = async () => { setBusy(true); setError(null); try { client.setQueryData(key, await api('POST', `/revisions/${rev.id}/ai/review`, { name: model!.name })) } catch (e) { setError(e) } finally { setBusy(false) } }
+  const act = async (f: Finding, what: 'draft' | 'dismiss') => {
+    setError(null)
+    try { await api('POST', `/ai/findings/${f.id}/${what}`) } catch (e) { setError(e) }
+    client.invalidateQueries({ queryKey: key }); client.invalidateQueries({ queryKey: ['drafts'] })
+  }
+  if (models.error || review.error) return <div className="scroll list"><Failure error={models.error ?? review.error} /></div>
+  if (!models.data || !review.data) return <div className="scroll list"><Busy>Loading…</Busy></div>
+  const open = r?.findings.filter(f => f.state === 'open') ?? [], done = r?.findings.filter(f => f.state !== 'open') ?? []
+  return <div className="scroll list">
+    {!model ? <p className="hint">Add a model and its key in <a href="#/settings/ai">Settings</a> first.</p> : <>
+      <div className="listbar">{usable.length > 1 && <select aria-label="Model" value={model.name} onChange={e => setChosen(e.target.value)} disabled={busy}>{usable.map(m => <option key={m.name}>{m.name}</option>)}</select>}
+        <button className={r ? '' : 'primary'} onClick={ask} disabled={busy}>{busy ? 'Reviewing…' : r ? 'Review again' : 'Review this version'}</button></div>
+      <p className="hint">{busy ? 'Waiting for the model. This can take a minute or two.' : <>Sends the changed lines of this version to <b>{model.model}</b> at {model.address}. Nothing is posted to GitLab.</>}</p></>}
+    {!!error && <Failure error={error} />}
+    {r && <>
+      <p className="hint">Reviewed by {r.name}, {when(r.at)}</p>
+      {r.summary && <article className="card"><Markdown text={r.summary} /></article>}
+      {!!r.left_out.length && <p className="notice">Not sent, because they are too large or not text: {r.left_out.join(', ')}</p>}
+      {!r.findings.length && <p className="hint">It reported no problems.</p>}
+      {open.map(f => <div key={f.id}>
+        {f.inline ? <button className="where mono" title={f.path} onClick={() => jump(f.path, { side: 'new', line: f.line! })}>{f.path.split('/').pop()}:{f.line}</button>
+          : <p className="where hint"><span className="mono" title={f.path}>{f.path.split('/').pop()}{f.line ? ':' + f.line : ''}</span> cannot be matched to a line here</p>}
+        <article className="card finding" aria-label={f.title || 'Finding'}><header><span className={'tag ' + f.severity}>{f.severity}</span> <b>{f.title}</b></header><Markdown text={f.body} />
+          <div className="buttons"><button onClick={() => act(f, 'draft')}>{f.inline ? 'Make a draft' : 'Make a general draft'}</button><button onClick={() => act(f, 'dismiss')}>Dismiss</button></div></article></div>)}
+      {!!done.length && <><button className="link" aria-expanded={closed} onClick={() => setClosed(!closed)}>{closed ? 'Hide' : 'Show'} {done.length} handled</button>
+        {closed && done.map(f => <p key={f.id} className="hint"><span className="mono">{f.path.split('/').pop()}{f.line ? ':' + f.line : ''}</span> {f.title || f.body.slice(0, 80)} — {f.state === 'drafted' ? 'made a draft' : 'dismissed'}</p>)}</>}
+    </>}
+  </div>
 }

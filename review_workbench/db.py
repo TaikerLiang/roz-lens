@@ -31,6 +31,10 @@ MIGRATIONS = [
     # Models that can be asked, and a record of each request: which model, why, how it ended and how large. Never the text. Keys are not stored here.
     ["CREATE TABLE ai_model(name TEXT PRIMARY KEY, address TEXT NOT NULL, model TEXT NOT NULL, created_at TEXT NOT NULL)",
      "CREATE TABLE ai_log(id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, name TEXT NOT NULL, purpose TEXT NOT NULL, result TEXT NOT NULL, input_tokens INTEGER, output_tokens INTEGER, ms INTEGER)"],
+    # The latest review a model gave of one version, and what the user did with each finding: open | drafted | dismissed.
+    ["CREATE TABLE ai_review(id INTEGER PRIMARY KEY AUTOINCREMENT, revision_id INTEGER NOT NULL REFERENCES revision(id), name TEXT NOT NULL, at TEXT NOT NULL, summary TEXT NOT NULL, left_out TEXT NOT NULL)",
+     """CREATE TABLE ai_finding(id INTEGER PRIMARY KEY AUTOINCREMENT, review_id INTEGER NOT NULL REFERENCES ai_review(id) ON DELETE CASCADE, path TEXT NOT NULL, line INTEGER, inline INTEGER NOT NULL,
+        severity TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'open')"""],
 ]
 
 

@@ -23,7 +23,7 @@ const typing = (t: EventTarget | null) => t instanceof HTMLElement && (!!t.close
 function Loaded({ id, prefs, save, demo, rev }: Props & { rev: Revision }) {
   const client = useQueryClient()
   const [{ tabs, active }, setTabs] = useState<{ tabs: Tab[]; active: number }>(() => rev.tabs ?? { tabs: [{ kind: 'overview', path: '', commit: null, top: 1 }], active: 0 })
-  const [left, setLeft] = useState<'changes' | 'files' | 'search'>('changes'), [right, setRight] = useState<'discussions' | 'drafts'>('discussions'), [commit, setCommit] = useState<string | null>(null)
+  const [left, setLeft] = useState<'changes' | 'files' | 'search'>('changes'), [right, setRight] = useState<'discussions' | 'drafts' | 'ai'>('discussions'), [commit, setCommit] = useState<string | null>(null)
   const [search, setSearch] = useState<Search>({ q: '', regex: false, case: false, glob: '' }), [dialog, setDialog] = useState<'quick' | 'help' | 'palette' | null>(null), [jump, setJump] = useState<Jump | null>(null), jumped = useRef(0), [error, setError] = useState<unknown>(null), [refreshing, setRefreshing] = useState(false)
   // Looks for a newer version once a minute while the page is visible. It never changes what is on screen.
   const remote = useQuery({ queryKey: ['remote', id], queryFn: () => get<{ newer: boolean }>(`/revisions/${id}/remote`), refetchInterval: 60_000, staleTime: 0 })

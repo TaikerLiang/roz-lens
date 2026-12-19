@@ -206,6 +206,23 @@ def create_app(service: Service, port: int, announce, static: Path | None = None
     def ai_default(name: Annotated[str, Body(embed=True, pattern=r"^[A-Za-z0-9][A-Za-z0-9 ._\-]{0,39}$")]):
         s.set_ai_default(name)
 
+    # A review by a model: sends this version's changed lines, and only when the user asks.
+    @app.get("/api/revisions/{rev}/ai/review")
+    def ai_review(rev: int):
+        return s.ai_review(rev)
+
+    @app.post("/api/revisions/{rev}/ai/review")
+    def run_ai_review(rev: int, name: Annotated[str, Body(embed=True, pattern=r"^[A-Za-z0-9][A-Za-z0-9 ._\-]{0,39}$")]):
+        return s.run_ai_review(rev, name)
+
+    @app.post("/api/ai/findings/{finding}/draft", status_code=201)
+    def draft_ai_finding(finding: int):
+        return {"id": s.draft_ai_finding(finding)}
+
+    @app.post("/api/ai/findings/{finding}/dismiss", status_code=204)
+    def dismiss_ai_finding(finding: int):
+        s.dismiss_ai_finding(finding)
+
     @app.get("/api/preferences")
     def preferences():
         return Preferences(**(s.setting("preferences") or {}))
