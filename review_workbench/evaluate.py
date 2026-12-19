@@ -157,7 +157,11 @@ def review_case(case, arm, ask, work, cache=CACHE):
             entry["error"] = e.code
         entry["ms"] = int((time.monotonic() - started) * 1000)
         result["parts"].append(entry)
-    result["shown"] = {p: sorted(lines) for part in parts for p, lines in part.shown.items()}
+    shown = {}
+    for part in parts:  # a file split between requests was shown in all of them
+        for path, lines in part.shown.items():
+            shown.setdefault(path, set()).update(lines)
+    result["shown"] = {p: sorted(lines) for p, lines in shown.items()}
     result["coverage"] = review.settle(coverage, {i for i, p in enumerate(result["parts"], 1) if not p.get("error")})
     return result
 
@@ -203,7 +207,8 @@ def score(case, result, adjudications=None):
 
 
 def _total(result, kind):
-    values = [p.get("usage", {}).get(kind) for p in result["parts"] if not p.get("error")]
+    """Over every request sent, answered or not: unknown if any request did not report it, so failures never make an arm look cheaper."""
+    values = [p.get("usage", {}).get(kind) for p in result["parts"]]
     return sum(values) if values and all(v is not None for v in values) else None
 
 
@@ -272,7 +277,8 @@ def main(argv=None):
     s.add_argument("--adjudications", type=Path)
     a = p.parse_args(argv)
     if a.command == "score":
-        return print_scores(a.results, a.adjudications)
+        print_scores(a.results, a.adjudications)
+        return 0
     cases = [c for c in load(a.split) if a.cases is None or c["id"] in a.cases]
     if a.command == "list":
         for c in cases:
@@ -308,6 +314,7 @@ def main(argv=None):
                 (out / f"{c['id']}.{n}.json").write_text(json.dumps(result, indent=1, ensure_ascii=False))
                 print(f"  {c['id']}: {len(result['findings'])} findings, {sum(1 for x in result['parts'] if x.get('error'))} failed requests")
     print_scores(out, None)
+    return 0
 
 
 def print_scores(results, adjudications_file):

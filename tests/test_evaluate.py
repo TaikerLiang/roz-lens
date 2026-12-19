@@ -159,3 +159,23 @@ def test_fetching_public_pull_requests_only_reads(monkeypatch, tmp_path):
     fetch.git("fetch", "x")
     argv, env = runs[0]
     assert "GH_TOKEN" not in env and env["GIT_TERMINAL_PROMPT"] == "0" and argv[:3] == ["git", "-c", "credential.helper="]
+
+
+def test_fixes_from_the_pr_review(tmp_path, monkeypatch, capsys):
+    """Regressions (PR #4 review): score exited with status 1; a split file's shown lines kept only its last piece; failed requests' tokens were dropped."""
+    case = next(c for c in evaluate.load("eval") if c["kind"] == "large")
+    monkeypatch.setitem(review.PROFILES, "quick", review.Profile("quick", "diff-1", 3000, 400, 100))
+    result = evaluate.review_case(case, "A", silent, tmp_path / "a")
+    big = max(result["coverage"], key=lambda c: len(c["parts"]))
+    assert len(big["parts"]) > 1 and result["shown"][big["path"]][0] == 1  # lines from the first piece are still known to have been shown
+    replies = iter(['{"summary": "", "findings": []}', "not a review"])
+    usage = iter([{"input": 10, "output": 5}, {"input": 7, "output": 2}])
+    monkeypatch.setitem(review.PROFILES, "quick", review.Profile("quick", "diff-1", 200_000, 8, 100))
+    result = evaluate.review_case(case, "A", lambda m, x: ai.Reply(text=next(replies), finish="stop", usage=next(usage)), tmp_path / "b")
+    s = evaluate.score(case, result)
+    assert (s["failed_parts"], s["input_tokens"], s["output_tokens"]) == (1, 17, 7)
+    out = tmp_path / "results"
+    out.mkdir()
+    (out / "run.json").write_text(json.dumps({"split": "eval"}))
+    (out / f"{case['id']}.0.json").write_text(json.dumps(result))
+    assert evaluate.main(["score", str(out)]) == 0 and (out / "scores.json").exists()

@@ -20,10 +20,10 @@ Plan, gap analysis and architecture: [AI_REVIEW_ARCHITECTURE.md](AI_REVIEW_ARCHI
 ## Test matrix
 | Suite | Where | Result |
 |---|---|---|
-| Whole suite (incl. Java navigation) | Mac, macOS 26 | **192 passed** (final code, after review fixes) |
-| Whole suite | Ubuntu 24.04 container | **159 passed, 33 skipped** (browser and sandbox tests cannot run in the container) |
-| Model gateway, runs, planner, migration (`tests/test_ai.py`) | Mac | 24 passed, local stand-in OpenAI-compatible service |
-| Evaluation harness (`tests/test_evaluate.py`) | Mac | 12 passed, scripted models |
+| Whole suite (incl. Java navigation) | Mac, macOS 26 | **195 passed** (final code, after both reviews) |
+| Whole suite | Ubuntu 24.04 container | 159 passed, 33 skipped before the PR-review fixes (browser and sandbox tests cannot run in the container); not rerun after them |
+| Model gateway, runs, planner, migration (`tests/test_ai.py`) | Mac | 26 passed, local stand-in OpenAI-compatible service |
+| Evaluation harness (`tests/test_evaluate.py`) | Mac | 13 passed, scripted models |
 | Boundaries (`tests/test_security.py`) | Mac | 14 passed: AI routes listed, no GitLab or GitHub write path in reviewer or evaluation |
 | Browser (`test_ai_review_in_the_side_panel`, settings) | Mac, Chromium | passed: run, progress, cancel, earlier review, coverage, draft |
 | M0 evidence hashes | Mac | 18 of 18 unchanged |
@@ -48,6 +48,9 @@ An independent reviewer read the branch (no network, no edits): seven defects an
 | Q | `--yes` skipped the typed confirmation | Removed |
 
 Found sound by the reviewer: compare-and-set transitions, the one-running-run index, migration 7, no keys in storage or logs, no automatic drafts, planner accounting, read-only fetcher, live gating.
+
+### Automated PR review (Codex, on #3 and #4)
+Five findings, all fixed with regression tests: a changed line longer than one request was cut while its file counted as reviewed (now sent whole in "(continued)" segments); a finding citing an anchor from another piece of a split file got an inline place (now the line must also have been shown); `evaluate score` exited with status 1; a split file's shown lines kept only the last piece (recall over visible locations was understated); tokens of requests whose answer was not a review were dropped from totals (totals now cover every request sent, unknown if any is missing).
 
 ## Deviations and caveats
 - **No baseline numbers.** A live run needs owner approval (Q2). The metric code is tested with scripted models only: it shows that scoring is correct, not how good any model is.
