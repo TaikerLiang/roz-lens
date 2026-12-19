@@ -17,7 +17,7 @@ MESSAGES = {
     "no_key": "Enter the API key for this model in Settings.",
     "unreachable": "The model service could not be reached.",
     "tls_error": "The model service's certificate is not trusted on this computer.",
-    "redirect_refused": "The model service redirected the request, and the key is not sent to another address. Check the address.",
+    "redirect_refused": "This address sent the request somewhere else, and the key is not sent on. It is probably a website and not the API: an API address usually ends in /v1.",
     "key_rejected": "The model service did not accept the API key.",
     "not_found": "The model service has no such address or model. Check the address and the model name.",
     "rate_limited": "The model service is busy, or the quota for this key is used up. Try again later.",

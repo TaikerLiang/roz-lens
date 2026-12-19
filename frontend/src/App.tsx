@@ -46,7 +46,7 @@ function Main() {
   const save = (p: Partial<Preferences>) => { const next = { ...client.getQueryData<Preferences>(['preferences'])!, ...p }; client.setQueryData(['preferences'], next); api('PUT', '/preferences', next).catch(() => {}) }
   if (status.error || prefs.error) return <main className="gate"><Failure error={status.error ?? prefs.error} retry={() => { status.refetch(); prefs.refetch() }} /></main>
   if (!status.data || !prefs.data) return <Busy>Loading…</Busy>
-  if (!status.data.url || !status.data.token || hash === '#/settings') return <Setup status={status.data} done={() => { location.hash = '#/'; client.removeQueries({ type: 'inactive' }); client.invalidateQueries() }} />
+  if ((!status.data.demo && (!status.data.url || !status.data.token)) || hash.startsWith('#/settings')) return <Setup status={status.data} hash={hash} changed={() => { client.removeQueries({ type: 'inactive' }); client.invalidateQueries() }} />
   const m = hash.match(/^#\/r\/(\d+)$/)
   return m ? <Workbench key={m[1]} id={+m[1]} prefs={prefs.data} save={save} demo={status.data.demo} /> : <Home status={status.data} />
 }

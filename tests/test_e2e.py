@@ -539,6 +539,8 @@ def test_add_and_test_an_ai_model(app, visit):
         page = visit(app)
         page.on("dialog", lambda d: d.accept())
         page.get_by_role("link", name="Settings").click()
+        assert not page.get_by_role("button", name="Add a model").count()  # GitLab and models are separate pages
+        page.get_by_role("tab", name="AI models").click()
         page.get_by_role("button", name="Add a model").click()
         page.get_by_label("Name").fill("Fast")
         page.get_by_label("Address").fill(fake.address + "/chat/completions")
@@ -561,6 +563,10 @@ def test_add_and_test_an_ai_model(app, visit):
         page.get_by_role("button", name="Cancel").click()
         row.get_by_role("button", name="Remove").click()
         page.get_by_text("No models yet.").wait_for()
+        page.get_by_role("tab", name="GitLab").click()
+        page.get_by_text("no GitLab connection to set up").wait_for()
+        page.get_by_role("link", name="Back to merge requests").click()
+        page.get_by_role("button", name="Retry temporary card failures").first.wait_for()
         assert all("502" in x or "400" in x for x in page.problems) and len(page.problems) == 2  # the two failures asked for above
         page.problems.clear()
     finally:

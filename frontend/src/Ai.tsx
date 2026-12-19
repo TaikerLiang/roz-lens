@@ -22,8 +22,7 @@ export function AiModels() {
   }
   const set = (change: Partial<typeof blank>) => setForm(f => ({ ...f!, ...change }))
   if (!list.data) return list.error ? <Failure error={list.error} /> : null
-  return <section className="models" aria-labelledby="models">
-    <h2 id="models">AI models</h2>
+  return <section className="models" aria-label="AI models">
     <p className="hint">Each model is reached through an OpenAI-compatible address with its own API key. Whatever you later ask a model to review is sent to that address, so add only services you are allowed to use. Testing sends one fixed sentence and no code.</p>
     <ul>{list.data.models.map(m => { const t = tested[m.name]; return <li key={m.name}>
       <div className="inline"><b>{m.name}</b>{m.default && <span className="tag">Default</span>}<span className="grow" /><span className="hint">{m.key ? 'Key saved' : 'No key'}</span></div>
