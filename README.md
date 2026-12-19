@@ -28,7 +28,7 @@ Open the address it prints and enter the access code from the terminal. Data is 
 ./workbench --navigation                                   # Python, using the language server installed by npm ci
 ./workbench --navigation --java-server DIR --java-runtime DIR --jdk DIR   # also Java
 ```
-With it on, in a Python or Java file: F12 or Ctrl/Cmd + click goes to the definition, Shift + F12 lists references, Shift + Alt + H lists callers, holding the pointer over a name shows its type, the whole-file view has an Outline, and Search can look for symbols.
+With it on, in a Python or Java file: F12 or Ctrl/Cmd + click goes to the definition, Shift + F12 lists references, Shift + Alt + H lists callers, Alt + ← goes back to where you were before a jump (Alt + → forward again), holding the pointer over a name shows its type, the whole-file view has an Outline, and Search can look for symbols.
 
 - A language server reads the code under review, so it only runs inside a sandbox: it can read a copy of one commit, write to its own folder, and reach no network. The app checks this at start. If the check fails, navigation stays off and the terminal says why.
 - macOS uses `sandbox-exec`. Ubuntu needs `bubblewrap` and a systemd user session, and **has not been verified yet**: run the M0.1 isolation suite on the company machine before relying on it.

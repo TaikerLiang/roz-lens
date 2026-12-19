@@ -9,6 +9,7 @@ Start with `./workbench --navigation` (see README for Java). In a Python or Java
 | Go to definition | F12, or Ctrl/Cmd + click |
 | Find references | Shift + F12 |
 | Find callers | Shift + Alt + H |
+| Go back to where you were, and forward again (added 2026-12-19) | Alt + ← and Alt + →, Ctrl + - on a Mac, or the ← → buttons beside the tabs |
 | Type and documentation | Hold the pointer over a name |
 | Outline of a file | Whole-file view → Outline |
 | Find a class, function or method | Search → Python symbols / Java symbols |

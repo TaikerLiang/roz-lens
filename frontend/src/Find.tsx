@@ -74,7 +74,7 @@ export function Palette({ commands, close }: { commands: Command[]; close: () =>
   </dialog>
 }
 
-const KEYS = [['Ctrl/Cmd + P', 'Open a file by name'], ['Ctrl/Cmd + Shift + P, or F1', 'Run any command by name'], ['Ctrl/Cmd + Shift + F', 'Search all files'], ['[ and ]', 'Previous and next changed file'], ['u and Shift + U', 'Next and previous file not yet viewed'], ['d and Shift + D', 'Next and previous open discussion'], ['v', 'Mark the file viewed or not viewed'], ['c', 'Draft a comment on the selected lines'], ['?', 'Show this list']]
+const KEYS = [['Ctrl/Cmd + P', 'Open a file by name'], ['Ctrl/Cmd + Shift + P, or F1', 'Run any command by name'], ['Ctrl/Cmd + Shift + F', 'Search all files'], ['[ and ]', 'Previous and next changed file'], ['Alt + ← and Alt + →', 'Go back to where you were before a jump, and forward again'], ['u and Shift + U', 'Next and previous file not yet viewed'], ['d and Shift + D', 'Next and previous open discussion'], ['v', 'Mark the file viewed or not viewed'], ['c', 'Draft a comment on the selected lines'], ['?', 'Show this list']]
 const NAV_KEYS = [['F12, or Ctrl/Cmd + click', 'Go to definition'], ['Shift + F12', 'Find references'], ['Shift + Alt + H', 'Find callers'], ['Hold the pointer over a name', 'Show its type and documentation']]
 export function Help({ close, navigation }: { close: () => void; navigation: boolean }) {
   const dialog = useRef<HTMLDialogElement>(null)

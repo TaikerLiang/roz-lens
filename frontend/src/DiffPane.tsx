@@ -9,12 +9,12 @@ import { Busy, Failure, partial, short, when } from './ui'
 const darkMode = matchMedia('(prefers-color-scheme: dark)')
 const LAYOUTS: [Layout, string][] = [['split', 'Side by side'], ['unified', 'Unified'], ['file', 'Full file']]
 export interface Jump { path: string; at: At; n: number }
-interface Common { rev: Revision; tab: Tab; prefs: Preferences; jump: Jump | null; jumped: { current: number }; onTop: (tab: Tab, row: number) => void; navigation?: Navigation; goto: (p: { path: string; line: number }) => void }
+interface Common { rev: Revision; tab: Tab; prefs: Preferences; jump: Jump | null; jumped: { current: number }; onTop: (tab: Tab, row: number) => void; navigation?: Navigation; goto: (p: { path: string; line: number }, from?: number) => void }
 
 const TITLES = { definition: 'Definition', references: 'References', callers: 'Callers' }
 /** Questions to the language server about the new side of one file, and the list of answers. */
 function useNav({ rev, tab, navigation, goto }: Common, on = true) {
-  const [found, setFound] = useState<{ title: string; busy?: boolean; error?: unknown; places?: Place[]; total?: number; outside?: number } | null>(null), asked = useRef(0), language = on ? languageFor(tab.path, navigation) : null
+  const [found, setFound] = useState<{ title: string; from?: number; busy?: boolean; error?: unknown; places?: Place[]; total?: number; outside?: number } | null>(null), asked = useRef(0), language = on ? languageFor(tab.path, navigation) : null
   const nav = useMemo(() => {
     if (!language) return undefined
     const url = (op: string, line: number, column: number) => `/revisions/${rev.id}/navigate/${op}` + query({ path: tab.path, line: String(line), column: String(column) })
@@ -25,7 +25,7 @@ function useNav({ rev, tab, navigation, goto }: Common, on = true) {
         setFound({ title, busy: true })
         try {
           const r = await get<Places>(url(kind, line, column)); if (mine !== asked.current) return
-          if (kind === 'definition' && r.places.length === 1 && !r.outside) { setFound(null); goto(r.places[0]) } else setFound({ title, ...r })
+          if (kind === 'definition' && r.places.length === 1 && !r.outside) { setFound(null); goto(r.places[0], line) } else setFound({ title, from: line, ...r })
         } catch (error) { if (mine === asked.current) setFound({ title, error }) }
       },
     }
@@ -35,7 +35,7 @@ function useNav({ rev, tab, navigation, goto }: Common, on = true) {
     {found.busy && <Busy>Asking the {language} language server. The first question takes longer.</Busy>}{!!found.error && <Failure error={found.error} />}
     {found.places && !found.places.length && !found.outside && <p className="hint">Nothing found.</p>}
     {!!found.outside && <p className="hint">{found.outside} {found.outside === 1 ? 'is' : 'are'} outside this project, in a library, and cannot be opened.</p>}
-    {!!found.places?.length && <ul className="cards">{found.places.map((p, i) => <li key={i}><button onClick={() => goto(p)}><b className="mono">{p.name ? `${p.name}: ` : ''}{p.text}</b><span className="hint">{p.path}:{p.line}</span></button></li>)}</ul>}
+    {!!found.places?.length && <ul className="cards">{found.places.map((p, i) => <li key={i}><button onClick={() => goto(p, found.from)}><b className="mono">{p.name ? `${p.name}: ` : ''}{p.text}</b><span className="hint">{p.path}:{p.line}</span></button></li>)}</ul>}
   </div>
   return { nav, panel, language }
 }

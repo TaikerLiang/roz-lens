@@ -168,13 +168,14 @@ def test_a_server_that_stops_reading_does_not_hang_requests(work):
         threads = [threading.Thread(target=ask) for _ in range(3)]
         for t in threads:
             t.start()
-        for t in threads[1:]:
-            t.join(10)
+        while len(errors) < 2 and time.monotonic() - started < 8:  # any one of the three may be the one stuck in the write
+            time.sleep(0.05)
         assert len(errors) >= 2 and time.monotonic() - started < 8  # the one that is stuck in the write ends when the server is stopped
     finally:
         silent.kill()
         silent.wait()
-    threads[0].join(10)
+    for t in threads:
+        t.join(10)
     assert len(errors) == 3 and c._answers == {} and c._waiting == set()
 
 

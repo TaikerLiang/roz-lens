@@ -65,6 +65,7 @@ function Loaded({ id, prefs, save, demo, rev }: Props & { rev: Revision }) {
   const commands: Command[] = [
     ['Open a file by name', 'Ctrl/Cmd + P', () => setDialog('quick')], ['Search all files', 'Ctrl/Cmd + Shift + F', () => { setLeft('search'); save({ left_open: true }) }],
     ['Next file not yet viewed', 'u', () => unviewed(1)], ['Previous file not yet viewed', 'Shift + U', () => unviewed(-1)], ['Next open discussion', 'd', () => discussion(1)], ['Previous open discussion', 'Shift + D', () => discussion(-1)],
+    ['Go back to where you were', 'Alt + ←', () => travel('back')], ['Go forward again', 'Alt + →', () => travel('forward')],
     ['Next changed file', ']', () => step(1)], ['Previous changed file', '[', () => step(-1)],
     ...(tab?.kind === 'diff' && !tab.commit ? [[viewed.has(tab.path) ? 'Mark this file not viewed' : 'Mark this file viewed', 'v', () => setViewed(tab.path, !viewed.has(tab.path))] as Command] : []),
     ['Draft a comment on the selected lines', 'c', () => dispatchEvent(new Event('rw-draft'))], ['Write a general draft', '', writeGeneral], ['Show the overview', '', () => open({ kind: 'overview', path: '', commit: null })],
@@ -80,12 +81,29 @@ function Loaded({ id, prefs, save, demo, rev }: Props & { rev: Revision }) {
     if (mod && !e.shiftKey && key === 'p') { e.preventDefault(); e.stopPropagation(); setDialog('quick'); return }
     if ((mod && e.shiftKey && key === 'p') || (key === 'f1' && !dialog)) { e.preventDefault(); e.stopPropagation(); setDialog('palette'); return }
     if (mod && e.shiftKey && key === 'f') { e.preventDefault(); e.stopPropagation(); setLeft('search'); save({ left_open: true }); return }
+    const way = e.altKey && !mod && !e.shiftKey ? { arrowleft: 'back', arrowright: 'forward' }[key] : e.ctrlKey && !e.metaKey && !e.altKey && e.code === 'Minus' ? (e.shiftKey ? 'forward' : 'back') : undefined
+    if (way && !dialog && !typing(e.target)) { e.preventDefault(); e.stopPropagation(); travel(way as 'back' | 'forward'); return }
     if (mod || e.altKey || dialog || typing(e.target)) return
     const run: Record<string, () => void> = { '[': () => step(-1), ']': () => step(1), '?': () => setDialog('help'), c: () => dispatchEvent(new Event('rw-draft')), u: () => unviewed(e.shiftKey ? -1 : 1), d: () => discussion(e.shiftKey ? -1 : 1), v: () => { if (tab?.kind === 'diff' && !tab.commit) setViewed(tab.path, !viewed.has(tab.path)) } }
     if (run[key]) { e.preventDefault(); run[key]() }
   }
   useEffect(() => { const f = (e: KeyboardEvent) => keys.current(e); addEventListener('keydown', f, true); return () => removeEventListener('keydown', f, true) }, [])
-  const goto = (h: { path: string; line: number }) => { openFile(h.path); jumpTo(h.path, { side: 'new', line: h.line }) }
+  // Where the reader was before each jump, so that they can go back and forth like in an editor.
+  type Spot = { tab: Omit<Tab, 'top'>; line?: number }
+  const trail = useRef<{ back: Spot[]; forward: Spot[]; last: { path: string; line: number } | null }>({ back: [], forward: [], last: null }), [, moved] = useState(0)
+  const here = (line?: number): Spot | null => tab ? { tab: { kind: tab.kind, path: tab.path, commit: tab.commit }, line: line ?? (trail.current.last?.path === tab.path ? trail.current.last.line : undefined) } : null
+  const goto = (h: { path: string; line: number }, from?: number) => {
+    const t = trail.current, now = here(from)
+    if (now) { t.back = [...t.back, now].slice(-50); t.forward = [] }
+    t.last = h; openFile(h.path); jumpTo(h.path, { side: 'new', line: h.line }); moved(n => n + 1)
+  }
+  const travel = (to: 'back' | 'forward') => {
+    const t = trail.current, spot = t[to].pop(), now = here()
+    if (!spot) return
+    if (now) t[to === 'back' ? 'forward' : 'back'].push(now)
+    t.last = spot.line ? { path: spot.tab.path, line: spot.line } : null
+    open(spot.tab); if (spot.line) jumpTo(spot.tab.path, { side: 'new', line: spot.line }); moved(n => n + 1)
+  }
   const pane = tab && { rev, tab, prefs, jump: jump?.path === tab.path ? jump : null, jumped, onTop: remember, navigation, goto }, key = tab && tab.kind + tab.path + tab.commit
 
   return <div className="workbench" style={{ gridTemplateColumns: `${prefs.left_open ? `${prefs.left}px 5px` : '0 0'} minmax(0, 1fr) ${prefs.right_open ? `5px ${prefs.right}px` : '0 0'}` }}>
@@ -118,7 +136,8 @@ function Loaded({ id, prefs, save, demo, rev }: Props & { rev: Revision }) {
       <div className="tabs" role="tablist" aria-label="Open files">{tabs.map((t, i) => <div key={t.kind + t.path + t.commit} className={'tab' + (i === active ? ' selected' : '')}>
         <button role="tab" aria-selected={i === active} title={t.path || 'Overview'} onClick={() => setTabs(s => ({ ...s, active: i }))} onAuxClick={e => e.button === 1 && close(i)}>{t.kind === 'overview' ? 'Overview' : t.path.split('/').pop()}{t.kind === 'file' && <span className="hint"> file</span>}{t.commit && <span className="hint"> {partial(t.commit).toLowerCase().replace('commit ', '')}</span>}</button>
         <button className="quiet" aria-label={`Close ${t.path || 'overview'}`} onClick={() => close(i)}>×</button></div>)}
-        {!tabs.some(t => t.kind === 'overview') && <button className="quiet" onClick={() => open({ kind: 'overview', path: '', commit: null })}>Overview</button>}</div>
+        {!tabs.some(t => t.kind === 'overview') && <button className="quiet" onClick={() => open({ kind: 'overview', path: '', commit: null })}>Overview</button>}
+        <span className="grow" /><button className="quiet" aria-label="Go back" title="Go back to where you were (Alt + ←)" disabled={!trail.current.back.length} onClick={() => travel('back')}>←</button><button className="quiet" aria-label="Go forward" title="Go forward again (Alt + →)" disabled={!trail.current.forward.length} onClick={() => travel('forward')}>→</button></div>
       {!tab && <p className="empty hint">Choose a file on the left.</p>}
       {tab?.kind === 'overview' && <Overview rev={rev} showCommit={sha => { setCommit(sha); setLeft('changes'); save({ left_open: true }) }} />}
       {tab?.kind === 'diff' && <DiffPane key={key} {...pane!} save={save} openFile={openFile} openFull={() => openDiff(tab.path, null)} viewed={viewed.has(tab.path)} setViewed={on => setViewed(tab.path, on)} writeGeneral={writeGeneral} />}

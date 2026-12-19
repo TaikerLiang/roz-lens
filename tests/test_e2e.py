@@ -431,6 +431,17 @@ def test_code_navigation(start, visit, tmp_path):
     page.locator(".tab.selected", has_text="reconcile.py file").wait_for()
     page.locator(".pane[data-side=file] .row-picked").wait_for()
     assert page.locator(".pane[data-side=file] .view-line").filter(has_text="totals = defaultdict(Decimal)").count() == 1
+    assert page.get_by_role("button", name="Go forward").is_disabled()
+    page.keyboard.press("Alt+ArrowLeft")  # back to the line the jump started from, in the diff
+    page.locator(".tab.selected").filter(has_not_text="file").filter(has_text="reconcile.py").wait_for()
+    page.locator(".pane[data-side=new] .row-picked").first.wait_for()
+    assert page.locator(".pane[data-side=new] .view-line").filter(has_text="return totals").count() == 1
+    page.keyboard.press("Alt+ArrowRight")
+    page.locator(".tab.selected", has_text="reconcile.py file").wait_for()
+    page.get_by_role("button", name="Go back").click()
+    page.locator(".tab.selected").filter(has_not_text="file").wait_for()
+    page.get_by_role("button", name="Go forward").click()
+    page.locator(".tab.selected", has_text="reconcile.py file").wait_for()
     cursor(page, "for row in rows", 5, side="file")
     page.keyboard.press("Shift+F12")
     found = page.get_by_role("region", name="References")
@@ -478,6 +489,7 @@ def test_command_palette_and_next_unviewed_or_discussion(app, visit):
     page.locator(".tab.selected", has_text="payments-runbook.md").wait_for()
     page.keyboard.press("Shift+U")  # contacts.md is viewed, so going back wraps to the last file
     page.locator(".tab.selected", has_text="reconcile.py").wait_for()
+    page.get_by_role("tab", name="Discussions (3 open)").wait_for()  # the key does nothing until discussions have loaded
     page.keyboard.press("d")
     page.locator(".tab.selected", has_text="PaymentService.java").wait_for()
     page.locator(".row-picked").first.wait_for()
