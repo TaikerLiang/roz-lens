@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from 'react'
+import { AiModels } from './Ai'
 import { api, type Status } from './api'
 import { Failure } from './ui'
 
@@ -9,7 +10,7 @@ export function Setup({ status, done }: { status: Status; done: () => void }) {
     e.preventDefault(); setBusy(true); setError(null)
     try { await api('PUT', '/gitlab', { url, ssh_host: ssh }); if (token) await api('PUT', '/token', { token: token.trim(), remember }); setToken(''); done() } catch (x) { setError(x) } finally { setBusy(false) }
   }
-  if (status.demo) return <main className="gate"><h1>Settings</h1><p>You are using demo data, so there is no GitLab connection to set up.</p><button className="primary" onClick={done}>Back</button></main>
+  if (status.demo) return <main className="gate"><h1>Settings</h1><p>You are using demo data, so there is no GitLab connection to set up.</p><button className="primary" onClick={done}>Back</button><AiModels /></main>
   return <main className="gate">
     <h1>Connect to GitLab</h1>
     <form onSubmit={submit}>
@@ -26,5 +27,6 @@ export function Setup({ status, done }: { status: Status; done: () => void }) {
       {!!error && <Failure error={error} />}
       <div className="buttons"><button className="primary" disabled={busy}>{busy ? 'Checking…' : 'Connect'}</button>{status.token && <><button type="button" onClick={done}>Cancel</button><button type="button" onClick={async () => { await api('DELETE', '/token'); done() }}>Forget token</button></>}</div>
     </form>
+    {status.token && <AiModels />}
   </main>
 }

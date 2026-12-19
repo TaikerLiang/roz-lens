@@ -2,11 +2,12 @@
 import json
 import re
 import threading
+import time
 from datetime import UTC, datetime
 from functools import lru_cache
 from urllib.parse import unquote, urlsplit
 
-from . import git, navigation
+from . import ai, git, navigation
 from .diffmap import FileDiff, Unverified
 from .gitlab import PROJECT, GitLabError, ReadClient, WriteClient, check_origin, check_ssh_url
 
@@ -33,8 +34,9 @@ commit_list = lru_cache(64)(git.commits)
 
 
 class Service:
-    def __init__(self, db, store, tokens, ca_file=None, demo=None, navigator=None):
+    def __init__(self, db, store, tokens, ca_file=None, demo=None, navigator=None, ai_keys=None):
         self.db, self.store, self.tokens, self.ca_file, self.demo, self.navigator = db, store, tokens, ca_file, demo, navigator
+        self.ai_keys = ai_keys or tokens  # API keys for models: the same kind of store as the GitLab token, never a file
         self._scopes, self._diffs, self._lock = {}, {}, threading.Lock()  # what GitLab confirmed about each token
         with db.write() as c:  # a comment that was being sent when the app stopped may or may not have arrived
             c.execute("UPDATE draft SET state='unknown' WHERE state='sending'")
@@ -322,6 +324,70 @@ class Service:
             raise AppError(409, "unavailable", shown["unavailable"])
         lines, found = git.blame(r["repo"], r["head_sha"], path)
         return dict(lines=lines, commits=found)
+
+    # --- models ----------------------------------------------------------------------------------------------------
+    def ai_models(self):
+        default = self.setting("ai_default")
+        return dict(can_remember=self.ai_keys.can_remember, models=[dict(name=m["name"], address=m["address"], model=m["model"], key=bool(self.ai_keys.get("ai:" + m["name"])), default=m["name"] == default)
+                                                                     for m in self.db.all("SELECT name, address, model FROM ai_model ORDER BY name COLLATE NOCASE")])
+
+    def save_ai_model(self, name, address, model, key, remember):
+        address = ai.check_address(address)
+        old = self.db.one("SELECT address FROM ai_model WHERE name=?", name)
+        if not old and self.db.one("SELECT COUNT(*) AS n FROM ai_model")["n"] >= 20:
+            raise AppError(409, "too_many", "Remove a model before adding another.")
+        if old and old["address"] != address and not key:  # a stored key is never sent to a new address
+            self.forget_ai_key(name)
+        with self.db.write() as c:
+            c.execute("INSERT INTO ai_model VALUES(?,?,?,?) ON CONFLICT(name) DO UPDATE SET address=excluded.address, model=excluded.model", (name, address, model, now()))
+        if key:
+            if not remember:
+                self.forget_ai_key(name)  # otherwise an older stored key would come back after a restart
+            self.ai_keys.set("ai:" + name, key, remember)
+        if not self.setting("ai_default"):
+            self.put_setting("ai_default", name)
+
+    def forget_ai_key(self, name):
+        if not self.ai_keys.clear("ai:" + name):
+            raise AppError(500, "key_kept", "The stored key could not be removed. Delete the “review-workbench” entry in your computer's credential store.")
+
+    def delete_ai_model(self, name):
+        self.forget_ai_key(name)
+        with self.db.write() as c:
+            c.execute("DELETE FROM ai_model WHERE name=?", (name,))
+        if self.setting("ai_default") == name:
+            self.put_setting("ai_default", next((m["name"] for m in self.ai_models()["models"]), None))
+
+    def set_ai_default(self, name):
+        self._ai_model(name)
+        self.put_setting("ai_default", name)
+
+    def _ai_model(self, name):
+        m = self.db.one("SELECT name, address, model FROM ai_model WHERE name=?", name or self.setting("ai_default") or "")
+        if not m:
+            raise AppError(404, "no_model", "Add a model in Settings first.")
+        return m
+
+    def ask_model(self, purpose, messages, name=None, **options):
+        """Every request to a model goes through here: it is counted and timed, and its text is recorded nowhere."""
+        m, started, result, reply = self._ai_model(name), time.monotonic(), "failed", None
+        try:
+            reply = ai.Gateway(m["address"], self.ai_keys.get("ai:" + m["name"]), m["model"], self.ca_file).complete(messages, **options)
+            result = "answered"
+            return reply
+        except ai.AIError as e:
+            result = e.code
+            raise
+        finally:
+            with self.db.write() as c:
+                c.execute("INSERT INTO ai_log(at, name, purpose, result, input_tokens, output_tokens, ms) VALUES(?,?,?,?,?,?,?)",
+                          (now(), m["name"], purpose, result, reply and reply.usage.get("input"), reply and reply.usage.get("output"), int((time.monotonic() - started) * 1000)))
+
+    def test_ai_model(self, name):
+        """Sends one fixed sentence, and no code, to find out whether the address, model and key work."""
+        started = time.monotonic()
+        reply = self.ask_model("test", [{"role": "user", "content": "Reply with the single word: ready"}], name, max_tokens=256)
+        return dict(reply=reply.text.strip()[:200], model=reply.model, ms=int((time.monotonic() - started) * 1000), usage=reply.usage)
 
     def navigation(self):
         return self.navigator.status() if self.navigator else dict(enabled=False, reason="Code navigation is turned off.", languages=[], problems={})

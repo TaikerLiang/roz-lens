@@ -36,6 +36,14 @@ With it on, in a Python or Java file: F12 or Ctrl/Cmd + click goes to the defini
 - The first question in a project takes longer, because the server starts and reads the project. Holding the pointer over a name answers only once a server is running. Servers stop after 15 minutes without use.
 - A language server and its runtime must be installed in a folder of their own, not directly in your home folder.
 
+## AI models (optional)
+Settings → AI models. Add a model with a name of your own, the address of an OpenAI-compatible API (such as `https://host/v1`), the model's name at that service, and an API key. Test sends one fixed sentence, and no code, to check that the three work together.
+
+- You can add several models, for example from different providers or through one internal gateway, and choose the default.
+- A key is kept in this computer's secure credential store, or in memory until the app stops. It is never written to a file or the database. If you change a model's address, enter its key again.
+- Whatever a model is later asked to review is sent to its address. Add only services your company allows.
+- Nothing uses these models yet except Test. Review features come next.
+
 ## Back up and clean up
 ```sh
 ./workbench --backup ~/review-backup.db      # drafts, progress and settings; safe while the app runs; holds no token

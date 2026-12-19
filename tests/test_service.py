@@ -339,7 +339,7 @@ def test_database_from_before_draft_state_is_upgraded(tmp_path, monkeypatch, had
             with old.write() as c:
                 c.execute(add)
     new = db.Database(tmp_path / "review.db")
-    assert new.one("PRAGMA user_version")["user_version"] == 4 and new.all("SELECT state FROM draft") == []
+    assert new.one("PRAGMA user_version")["user_version"] == len(db.MIGRATIONS) and new.all("SELECT state FROM draft") == [] and new.all("SELECT name FROM ai_model") == []
 
 
 def test_comment_templates_are_validated(api):

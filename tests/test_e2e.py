@@ -530,3 +530,38 @@ def test_comment_templates(app, visit):
     open_file(page, "reconcile.py")
     page.locator(".inset").get_by_role("button", name="Edit").click()
     assert page.locator(".inset").get_by_label("Insert a template").locator("option").all_inner_texts() == ["Template…", "Needs a test", "Edit templates…"]
+
+
+def test_add_and_test_an_ai_model(app, visit):
+    from test_ai import KEY, Fake
+    fake = Fake()
+    try:
+        page = visit(app)
+        page.on("dialog", lambda d: d.accept())
+        page.get_by_role("link", name="Settings").click()
+        page.get_by_role("button", name="Add a model").click()
+        page.get_by_label("Name").fill("Fast")
+        page.get_by_label("Address").fill(fake.address + "/chat/completions")
+        page.get_by_label("Model", exact=True).fill("model-a")
+        page.get_by_label("API key").fill(KEY)
+        page.get_by_role("button", name="Save").click()
+        row = page.locator(".models li", has_text="Fast")
+        row.get_by_text("Key saved").wait_for()
+        assert row.get_by_text(f"model-a at {fake.address}", exact=True).count() == 1 and row.get_by_text("Default").count() == 1
+        row.get_by_role("button", name="Test").click()
+        row.get_by_text("as real-model-1: “Hello there”").wait_for()
+        fake.mode = "key"
+        row.get_by_role("button", name="Test").click()
+        row.get_by_text("The model service did not accept the API key.").wait_for()
+        assert KEY not in page.content() and [b["messages"][0]["content"] for _, _, b in fake.requests] == ["Reply with the single word: ready"] * 2
+        row.get_by_role("button", name="Edit").click()
+        page.get_by_label("Address").fill("ftp://nope")
+        page.get_by_role("button", name="Save").click()
+        page.get_by_text("Enter the address as https://host/path").wait_for()
+        page.get_by_role("button", name="Cancel").click()
+        row.get_by_role("button", name="Remove").click()
+        page.get_by_text("No models yet.").wait_for()
+        assert all("502" in x or "400" in x for x in page.problems) and len(page.problems) == 2  # the two failures asked for above
+        page.problems.clear()
+    finally:
+        fake.close()

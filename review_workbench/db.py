@@ -28,6 +28,9 @@ MIGRATIONS = [
     # What was sent to GitLab and how it ended. Never the text.
     ["CREATE TABLE write_log(id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, action TEXT NOT NULL, target TEXT NOT NULL, result TEXT NOT NULL)"],
     ["ALTER TABLE draft ADD COLUMN state TEXT NOT NULL DEFAULT 'local'"],  # local | sending | unknown
+    # Models that can be asked, and a record of each request: which model, why, how it ended and how large. Never the text. Keys are not stored here.
+    ["CREATE TABLE ai_model(name TEXT PRIMARY KEY, address TEXT NOT NULL, model TEXT NOT NULL, created_at TEXT NOT NULL)",
+     "CREATE TABLE ai_log(id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, name TEXT NOT NULL, purpose TEXT NOT NULL, result TEXT NOT NULL, input_tokens INTEGER, output_tokens INTEGER, ms INTEGER)"],
 ]
 
 

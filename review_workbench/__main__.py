@@ -17,7 +17,7 @@ from .service import Service
 STATIC = Path(__file__).resolve().parent.parent / "frontend" / "dist"
 
 
-def build(home: Path, demo=False, new_revision=False, ca_file=None, navigation=None):
+def build(home: Path, demo=False, new_revision=False, ca_file=None, navigation=None, ai_keys=None):
     """navigation: None to leave code navigation off, or where its language servers are (see Navigator)."""
     if demo:
         home = home / "demo"
@@ -26,11 +26,11 @@ def build(home: Path, demo=False, new_revision=False, ca_file=None, navigation=N
     db = Database(home / "review.db")
     navigator = Navigator(home / "navigation", **navigation) if navigation is not None else None
     if not demo:
-        return Service(db, GitStore(home / "repositories"), TokenStore(secure_backend()), ca_file, navigator=navigator)
+        return Service(db, GitStore(home / "repositories"), TokenStore(secure_backend()), ca_file, navigator=navigator, ai_keys=ai_keys)
     from .demo import PROJECT, TOKEN, Demo
     tokens = TokenStore(None)  # the demo never touches the system credential store
     tokens.set("demo", TOKEN, remember=False)
-    service = Service(db, GitStore(home / "repositories", protocol="file"), tokens, demo=Demo(home, new_revision), navigator=navigator)
+    service = Service(db, GitStore(home / "repositories", protocol="file"), tokens, ca_file, demo=Demo(home, new_revision), navigator=navigator, ai_keys=ai_keys)
     with db.write() as c:
         c.execute("INSERT OR IGNORE INTO repository(instance, project) VALUES('demo', ?)", (PROJECT,))
     return service
@@ -80,7 +80,8 @@ def serve(a, sock, demo, home):
     if a.navigation:
         runtime = a.java_runtime or (os.environ.get("JAVA_HOME") and Path(os.environ["JAVA_HOME"]))
         tools = dict(node=shutil.which("node"), python_server=STATIC.parent / "node_modules" / "pyright" / "langserver.index.js", java_server=a.java_server, java_runtime=runtime, jdk=a.jdk)
-    service = build(home, demo, a.demo_new_revision, a.ca_file, tools)
+    # Model keys go to the secure store in demo mode too: the demo's GitLab is synthetic, a model is not.
+    service = build(home, demo, a.demo_new_revision, a.ca_file, tools, TokenStore(secure_backend()) if demo else None)
     print(f"\n  Review Workbench{' (demo data)' if demo else ''}\n  Open  http://127.0.0.1:{a.port}", flush=True)
     if a.navigation:
         state = service.navigation()

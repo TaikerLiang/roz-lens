@@ -11,6 +11,7 @@ from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from .ai import AIError
 from .git import GitError
 from .gitlab import GitLabError
 from .service import AppError, Service
@@ -20,6 +21,7 @@ CSP = ("default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline';
 HEADERS = {"Content-Security-Policy": CSP, "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer", "Cross-Origin-Opener-Policy": "same-origin", "Cache-Control": "no-store"}
 ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
 Path1 = Annotated[str, Query(min_length=1, max_length=4096)]
+ModelName = Annotated[str, FastPath(pattern=r"^[A-Za-z0-9][A-Za-z0-9 ._\-]{0,39}$")]
 Text = Annotated[str, Field(min_length=1, max_length=100_000, pattern=r"\S")]
 Commit = Annotated[str | None, Query(pattern=r"^(since:)?[0-9a-f]{40}$")]  # one commit, or everything since an earlier version
 Discussion = Annotated[str, FastPath(pattern=r"^[0-9a-f]{40}$")]
@@ -134,6 +136,10 @@ def create_app(service: Service, port: int, announce, static: Path | None = None
     async def gitlab_error(_, e):
         return error({"token_cannot_write": 403, "rejected": 409}.get(e.code, 502), "gitlab_" + e.code, e.message)
 
+    @app.exception_handler(AIError)
+    async def ai_error(_, e):
+        return error({"bad_address": 400, "no_key": 409}.get(e.code, 502), "ai_" + e.code, e.message)
+
     @app.exception_handler(GitError)
     async def git_error(_, e):
         return error({"not_found": 404, "bad_pattern": 400}.get(e.code, 502), e.code, e.message)
@@ -177,6 +183,28 @@ def create_app(service: Service, port: int, announce, static: Path | None = None
     @app.delete("/api/token", status_code=204)
     def forget():
         s.forget_token()
+
+    # Models. The only route that reaches a model is the test, which sends one fixed sentence.
+    @app.get("/api/ai/models")
+    def ai_models():
+        return s.ai_models()
+
+    @app.put("/api/ai/models/{name}", status_code=204)
+    def save_ai_model(name: ModelName, address: Annotated[str, Body(min_length=1, max_length=500)], model: Annotated[str, Body(pattern=r"^[A-Za-z0-9][A-Za-z0-9._:/@\-]{0,199}$")],
+                      key: Annotated[str, Body(pattern=r"^[\x21-\x7e]{0,500}$")] = "", remember: Annotated[bool, Body()] = False):
+        s.save_ai_model(name, address, model, key, remember)
+
+    @app.delete("/api/ai/models/{name}", status_code=204)
+    def delete_ai_model(name: ModelName):
+        s.delete_ai_model(name)
+
+    @app.post("/api/ai/models/{name}/test")
+    def test_ai_model(name: ModelName):
+        return s.test_ai_model(name)
+
+    @app.put("/api/ai/default", status_code=204)
+    def ai_default(name: Annotated[str, Body(embed=True, pattern=r"^[A-Za-z0-9][A-Za-z0-9 ._\-]{0,39}$")]):
+        s.set_ai_default(name)
 
     @app.get("/api/preferences")
     def preferences():

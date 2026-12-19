@@ -155,11 +155,11 @@ def test_gitlab_writes_are_a_fixed_list(app):
     assert [p for p, t in code.items() if "client(write=True)" in t or "WriteClient)(" in t] == [Path("review_workbench/service.py")] and service.count("client(write=True)") == 1
     users = {str(p) for p, t in code.items() if re.search(r"\burllib\.request\b|\bhttp\.client\b|\bimport (requests|httpx|socket)\b", t)}
     # __main__ only binds the local port; sandbox only opens a local port to prove that a sandboxed program cannot reach it
-    assert users == {"review_workbench/gitlab.py", "review_workbench/__main__.py", "review_workbench/sandbox.py"}
+    assert users == {"review_workbench/gitlab.py", "review_workbench/ai.py", "review_workbench/__main__.py", "review_workbench/sandbox.py"}
     assert {str(p) for p, t in code.items() if "subprocess" in t} == {"review_workbench/git.py", "review_workbench/demo.py", "review_workbench/sandbox.py"}
     assert "shell=True" not in "".join(code.values()) and not re.search(r"['\"](push|send-pack|receive-pack)\b", code[Path("review_workbench/git.py")])
     routes = {(m, r.path) for r in app.app.routes if hasattr(r, "methods") for m in r.methods}
-    assert {x for x in routes if re.search(r"send|repl|resolve|discussions/.+/notes|publish|submit|approv|merge(/|$)|proxy|exec|\bai\b|lsp", x[1])} == WRITES
+    assert {x for x in routes if re.search(r"send|repl|resolve|discussions/.+/notes|publish|submit|approv|merge(/|$)|proxy|exec|lsp", x[1])} == WRITES
 
 
 def test_reads_never_write(app, api, rev):
@@ -179,8 +179,14 @@ def test_no_ai_or_remote_assets_and_language_servers_only_in_the_sandbox(app, ap
     assert [n for n, t in py.items() if re.search(r"\bPopen\(", t)] == ["git.py", "sandbox.py"] and "sandbox-exec" in py["sandbox.py"] and "--unshare-all" in py["sandbox.py"]
     assert app.service.navigator is None and api.get("/api/navigation").json()["enabled"] is False  # off unless asked for
     assert api.get("/api/revisions/1/navigate/definition", params={"path": "tools/reconcile.py", "line": 1, "column": 1}).status_code in (404, 409)
+    # Models: no vendor library, one module that talks to them, one place that uses it, and one route that reaches a model (with a fixed sentence).
+    assert not re.search(r"openai|anthropic|langchain|litellm", code[Path("pyproject.toml")] + code[Path("frontend/package.json")], re.I)
+    assert [n for n, t in py.items() if "Gateway(" in t and n != "ai.py"] == ["service.py"] and py["service.py"].count("ai.Gateway(") == 1
+    assert [n for n, t in py.items() if ".ask_model(" in t] == ["service.py"] and py["service.py"].count(".ask_model(") == 1 and "Reply with the single word: ready" in py["service.py"]
+    assert not re.search(r"\bgit\b|gitlab|subprocess|\bopen\(", py["ai.py"].split('"""', 2)[2])  # the gateway reads no code and no GitLab data by itself
+    routes = {(m, r.path) for r in app.app.routes if hasattr(r, "methods") for m in r.methods if "/ai" in r.path}
+    assert routes == {("GET", "/api/ai/models"), ("PUT", "/api/ai/models/{name}"), ("DELETE", "/api/ai/models/{name}"), ("POST", "/api/ai/models/{name}/test"), ("PUT", "/api/ai/default")}
     for path, text in code.items():
-        assert not re.search(r"openai|anthropic|langchain", text, re.I), path
         urls = {u for u in re.findall(r"https?://[^\s'\"`)<>]+", text) if not re.match(r"http://127\.0\.0\.1|https://(host|gitlab\.example\.com|\w+\.demo\.example|tracker\.example)|http://tracker\.example", u)}
         assert not urls, (path, urls)  # no registry, CDN or other address
 
