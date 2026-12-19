@@ -1,0 +1,28 @@
+{
+  "id": "java-lock-kept-after-exception",
+  "split": "eval",
+  "language": "java",
+  "topics": [
+    "concurrency",
+    "error-handling"
+  ],
+  "kind": "buggy",
+  "labels": "authored",
+  "description": "Adds an audit list and drops try/finally around the locked section; when stock is short the exception leaves the lock held forever.",
+  "expected": [
+    {
+      "id": "E1",
+      "severity": "high",
+      "category": "concurrency",
+      "summary": "The lock is not released when the exception is thrown (no try/finally): every later call blocks.",
+      "any_of": [
+        {
+          "path": "src/main/java/com/acme/stock/InventoryCounter.java",
+          "line_with": "lock.lock();",
+          "before": 0,
+          "after": 8
+        }
+      ]
+    }
+  ]
+}

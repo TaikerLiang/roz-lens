@@ -44,6 +44,7 @@ Gate: can review permitted real MR entirely in tool (requires M1b); mock E2E for
 FR-13; Java/Python LSP, definition/references/hover/outline/symbol search/call hierarchy subject to actual capabilities; advanced keyboard navigation. Gate: synthetic and approved project semantic cases; indexing status, failure fallback, process cleanup, sandbox verified.
 
 ## M4 — Advanced AI Review
+Refined into milestones AI-1 to AI-7 in AI_REVIEW_ROADMAP.md (AI-3 to AI-6 here, AI-7 in M5).
 FR-14–16 advanced, profiles Quick/Standard/Deep, rules, interactive assistant, incremental analysis, finding verification and deduplication, comment language assistance. Gate: evidence/schema validation, no auto writes, cancellation/resource limits, approved provider only; initial eval benchmark.
 
 ## M5 — Review Intelligence
