@@ -4,6 +4,7 @@ The API key goes only to the configured address: redirects are refused. No conte
 import http.client
 import json
 import re
+import socket
 import ssl
 import time
 import urllib.error
@@ -28,6 +29,7 @@ MESSAGES = {
     "too_large": "The answer was too large and was stopped.",
     "timeout": "The model took too long to answer.",
     "cut_short": "The answer stopped before it was complete.",
+    "not_a_review": "The answer could not be read as a review. Try again, or try another model.",
 }
 
 
@@ -68,6 +70,11 @@ class Stream:
         self._r, self._clean, self.reply, self._until = response, clean, Reply(), time.monotonic() + DEADLINE
 
     def close(self):
+        """Safe to call from another thread: it also ends a read that is waiting for the model."""
+        try:
+            self._r.fp.raw._sock.shutdown(socket.SHUT_RDWR)
+        except (AttributeError, OSError):
+            pass
         self._r.close()
 
     def __iter__(self):
@@ -172,7 +179,8 @@ class Gateway:
             if 300 <= e.code < 400:
                 raise AIError("redirect_refused", e.code) from None
             failure = AIError("not_found" if e.code == 404 else "rejected" if e.code < 500 else "http_error", e.code, self._clean(error))
-            failure.renamed_limit = e.code == 400 and "max_completion_tokens" in kind + str(error)
+            said = kind + str(error)
+            failure.refused = "max_tokens" if e.code == 400 and "max_completion_tokens" in said else "stream_options" if e.code == 400 and "stream_options" in said else None
             raise failure from None
         except urllib.error.URLError as e:
             raise AIError("tls_error" if isinstance(e.reason, ssl.SSLError) else "timeout" if isinstance(e.reason, TimeoutError) else "unreachable") from None
@@ -189,13 +197,20 @@ class Gateway:
             raise ValueError("invalid request to a model")
         if sum(len(m["content"]) for m in messages) > MAX_INPUT:
             raise AIError("too_long")
-        body = {"model": self.model, "messages": messages, "stream": stream, **({"response_format": {"type": "json_object"}} if json_output else {})}
-        try:
-            return self._post({**body, "max_tokens": max_tokens})
-        except AIError as e:  # newer models name the limit differently; a refused request produced nothing, so asking again costs nothing
-            if not getattr(e, "renamed_limit", False):
-                raise
-        return self._post({**body, "max_completion_tokens": max_tokens})
+        body = {"model": self.model, "messages": messages, "stream": stream, "max_tokens": max_tokens, **({"response_format": {"type": "json_object"}} if json_output else {})}
+        if stream:
+            body["stream_options"] = {"include_usage": True}  # otherwise a stream does not say how many tokens it used
+        for _ in range(3):
+            try:
+                return self._post(body)
+            except AIError as e:  # a refused request produced nothing, so asking again without the refused option costs nothing
+                if getattr(e, "refused", None) == "max_tokens" and "max_tokens" in body:  # newer models name the limit differently
+                    body["max_completion_tokens"] = body.pop("max_tokens")
+                elif getattr(e, "refused", None) == "stream_options" and "stream_options" in body:
+                    del body["stream_options"]
+                else:
+                    raise
+        raise AIError("rejected")
 
     def complete(self, messages, max_tokens=4096, json_output=False):
         """One whole answer."""

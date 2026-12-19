@@ -35,6 +35,26 @@ MIGRATIONS = [
     ["CREATE TABLE ai_review(id INTEGER PRIMARY KEY AUTOINCREMENT, revision_id INTEGER NOT NULL REFERENCES revision(id), name TEXT NOT NULL, at TEXT NOT NULL, summary TEXT NOT NULL, left_out TEXT NOT NULL)",
      """CREATE TABLE ai_finding(id INTEGER PRIMARY KEY AUTOINCREMENT, review_id INTEGER NOT NULL REFERENCES ai_review(id) ON DELETE CASCADE, path TEXT NOT NULL, line INTEGER, inline INTEGER NOT NULL,
         severity TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'open')"""],
+    # Reviews become runs that are kept (AI-1): bound to the commits reviewed, with the model, profile and instruction version used, split into requests (tasks).
+    # The database itself allows one running review per version. The one review a version could have so far becomes a finished run.
+    ["""CREATE TABLE ai_run(id INTEGER PRIMARY KEY AUTOINCREMENT, revision_id INTEGER NOT NULL REFERENCES revision(id), base_sha TEXT NOT NULL, head_sha TEXT NOT NULL,
+        name TEXT NOT NULL, address TEXT NOT NULL, model TEXT NOT NULL, profile TEXT NOT NULL, prompt_version TEXT NOT NULL, prompt_sha TEXT NOT NULL,
+        status TEXT NOT NULL, cancel INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, started_at TEXT, finished_at TEXT,
+        summary TEXT NOT NULL DEFAULT '', coverage TEXT NOT NULL DEFAULT '[]', budget TEXT NOT NULL DEFAULT '{}', error TEXT)""",
+     "CREATE UNIQUE INDEX ai_run_one_active ON ai_run(revision_id) WHERE status IN ('QUEUED', 'PLANNING', 'COLLECTING_CONTEXT', 'REVIEWING', 'VERIFYING')",
+     """CREATE TABLE ai_task(id INTEGER PRIMARY KEY AUTOINCREMENT, run_id INTEGER NOT NULL REFERENCES ai_run(id) ON DELETE CASCADE, seq INTEGER NOT NULL, kind TEXT NOT NULL,
+        files TEXT NOT NULL, manifest TEXT NOT NULL, chars INTEGER NOT NULL, estimated_tokens INTEGER NOT NULL, status TEXT NOT NULL, received INTEGER NOT NULL DEFAULT 0,
+        model_reported TEXT, input_tokens INTEGER, output_tokens INTEGER, finish TEXT, dropped INTEGER, ms INTEGER, error TEXT, started_at TEXT, finished_at TEXT, UNIQUE(run_id, seq))""",
+     """INSERT INTO ai_run(id, revision_id, base_sha, head_sha, name, address, model, profile, prompt_version, prompt_sha, status, created_at, started_at, finished_at, summary, coverage)
+        SELECT a.id, a.revision_id, r.base_sha, r.head_sha, a.name, COALESCE(m.address, ''), COALESCE(m.model, ''), 'quick', 'diff-1',
+               '39b72676ea1a983915131c631481fef34130fb31237ce4181d75c8c505831ca7', 'COMPLETED', a.at, a.at, a.at, a.summary,
+               (SELECT json_group_array(json_object('path', value, 'state', 'skipped', 'reason', 'Too large, or not text.', 'parts', json('[]'))) FROM json_each(a.left_out))
+        FROM ai_review a JOIN revision r ON r.id=a.revision_id LEFT JOIN ai_model m ON m.name=a.name""",
+     """CREATE TABLE ai_finding_new(id INTEGER PRIMARY KEY AUTOINCREMENT, run_id INTEGER NOT NULL REFERENCES ai_run(id) ON DELETE CASCADE, task_id INTEGER REFERENCES ai_task(id) ON DELETE SET NULL,
+        path TEXT NOT NULL, line INTEGER, inline INTEGER NOT NULL, shown INTEGER, category TEXT, severity TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL,
+        state TEXT NOT NULL DEFAULT 'open', draft_id INTEGER)""",
+     "INSERT INTO ai_finding_new(id, run_id, path, line, inline, severity, title, body, state) SELECT id, review_id, path, line, inline, severity, title, body, state FROM ai_finding",
+     "DROP TABLE ai_finding", "DROP TABLE ai_review", "ALTER TABLE ai_finding_new RENAME TO ai_finding"],
 ]
 
 

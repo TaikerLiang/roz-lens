@@ -182,11 +182,14 @@ def test_no_ai_or_remote_assets_and_language_servers_only_in_the_sandbox(app, ap
     # Models: no vendor library, one module that talks to them, one place that uses it, and one route that reaches a model (with a fixed sentence).
     assert not re.search(r"openai|anthropic|langchain|litellm", code[Path("pyproject.toml")] + code[Path("frontend/package.json")], re.I)
     assert [n for n, t in py.items() if "Gateway(" in t and n != "ai.py"] == ["service.py"] and py["service.py"].count("ai.Gateway(") == 1
-    assert [n for n, t in py.items() if ".ask_model(" in t] == ["service.py"] and py["service.py"].count(".ask_model(") == 2 and "review.messages(parts)" in py["service.py"] and "Reply with the single word: ready" in py["service.py"]
+    assert [n for n, t in py.items() if ".ask_model(" in t] == ["service.py"] and py["service.py"].count(".ask_model(") == 1 and "Reply with the single word: ready" in py["service.py"]
+    # What a review sends comes from review.py only, through one call in the reviewer; the reviewer gets a model only from the service.
+    assert sorted(n for n, t in py.items() if re.search(r"\.(stream|complete)\(", t) and n != "ai.py") == ["reviewer.py", "service.py"] and py["reviewer.py"].count("gateway.stream(review.messages(") == 1
+    assert py["service.py"].count(".complete(") == 1 and not re.search(r"gitlab|WriteClient|send_draft|add_draft|subprocess", py["reviewer.py"])
     assert not re.search(r"\bgit\b|gitlab|subprocess|\bopen\(", py["ai.py"].split('"""', 2)[2])  # the gateway reads no code and no GitLab data by itself
     routes = {(m, r.path) for r in app.app.routes if hasattr(r, "methods") for m in r.methods if "/ai" in r.path}
     assert routes == {("GET", "/api/ai/models"), ("PUT", "/api/ai/models/{name}"), ("DELETE", "/api/ai/models/{name}"), ("POST", "/api/ai/models/{name}/test"), ("PUT", "/api/ai/default"),
-                      ("GET", "/api/revisions/{rev}/ai/review"), ("POST", "/api/revisions/{rev}/ai/review"), ("POST", "/api/ai/findings/{finding}/draft"), ("POST", "/api/ai/findings/{finding}/dismiss")}
+                      ("GET", "/api/revisions/{rev}/ai/runs"), ("POST", "/api/revisions/{rev}/ai/runs"), ("GET", "/api/ai/runs/{run}"), ("POST", "/api/ai/runs/{run}/cancel"), ("POST", "/api/ai/findings/{finding}/draft"), ("POST", "/api/ai/findings/{finding}/dismiss")}
     for path, text in code.items():
         urls = {u for u in re.findall(r"https?://[^\s'\"`)<>]+", text) if not re.match(r"http://127\.0\.0\.1|https://(host|gitlab\.example\.com|\w+\.demo\.example|tracker\.example)|http://tracker\.example", u)}
         assert not urls, (path, urls)  # no registry, CDN or other address

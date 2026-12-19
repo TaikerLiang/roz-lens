@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 from functools import lru_cache
 from urllib.parse import unquote, urlsplit
 
-from . import ai, git, navigation, review
+from . import ai, git, navigation, review, reviewer
 from .diffmap import FileDiff, Unverified
 from .gitlab import PROJECT, GitLabError, ReadClient, WriteClient, check_origin, check_ssh_url
 
@@ -37,6 +37,7 @@ class Service:
     def __init__(self, db, store, tokens, ca_file=None, demo=None, navigator=None, ai_keys=None):
         self.db, self.store, self.tokens, self.ca_file, self.demo, self.navigator = db, store, tokens, ca_file, demo, navigator
         self.ai_keys = ai_keys or tokens  # API keys for models: the same kind of store as the GitLab token, never a file
+        self.reviewer = reviewer.Reviewer(db, self._review_changes, self._gateway_checked)
         self._scopes, self._diffs, self._lock = {}, {}, threading.Lock()  # what GitLab confirmed about each token
         with db.write() as c:  # a comment that was being sent when the app stopped may or may not have arrived
             c.execute("UPDATE draft SET state='unknown' WHERE state='sending'")
@@ -368,11 +369,22 @@ class Service:
             raise AppError(404, "no_model", "Add a model in Settings first.")
         return m
 
-    def ask_model(self, purpose, messages, name=None, timeout=120, **options):
-        """Every request to a model goes through here: it is counted and timed, and its text is recorded nowhere."""
+    def _gateway(self, name):
+        """The one place a model's key is read: for the connection test here, and for reviews in reviewer.py."""
+        m = self._ai_model(name)
+        return ai.Gateway(m["address"], self.ai_keys.get("ai:" + m["name"]), m["model"], self.ca_file), m
+
+    def _gateway_checked(self, name):
+        try:
+            return self._gateway(name)
+        except AppError as e:
+            raise reviewer.Refused(e.status, e.code, e.message) from None
+
+    def ask_model(self, purpose, messages, name=None, **options):
+        """One whole answer, counted and timed; its text is recorded nowhere. Reviews are asked by reviewer.py instead, in parts and with progress."""
         m, started, result, reply = self._ai_model(name), time.monotonic(), "failed", None
         try:
-            reply = ai.Gateway(m["address"], self.ai_keys.get("ai:" + m["name"]), m["model"], self.ca_file, timeout).complete(messages, **options)
+            reply = self._gateway(m["name"])[0].complete(messages, **options)
             result = "answered"
             return reply
         except ai.AIError as e:
@@ -390,51 +402,45 @@ class Service:
         return dict(reply=reply.text.strip()[:200], model=reply.model, ms=int((time.monotonic() - started) * 1000), usage=reply.usage)
 
     # --- review by a model: only on the user's request, and nothing it says reaches GitLab unless the user makes and sends a draft ---
-    def ai_review(self, rev_id):
-        self._revision(rev_id)
-        found = self.db.one("SELECT id, name, at, summary, left_out FROM ai_review WHERE revision_id=? ORDER BY id DESC LIMIT 1", rev_id)
-        if found:
-            found["left_out"] = json.loads(found["left_out"])
-            found["findings"] = self.db.all("SELECT id, path, line, inline, severity, title, body, state FROM ai_finding WHERE review_id=? ORDER BY id", found["id"])
-        return dict(review=found)
-
-    def run_ai_review(self, rev_id, name=None):
-        r, model, parts, left_out, diffs, size = self._revision(rev_id), self._ai_model(name)["name"], [], [], {}, 0
+    def _review_changes(self, rev_id):
+        """The changed files of a version for a review, with the lines GitLab can take a comment on where the position was verified."""
+        r, out = self._revision(rev_id), []
         for f in changed_files(r["repo"], r["base_sha"], r["head_sha"]):
             try:
                 d = self._diff(r, f["path"])
-            except Unverified:  # binary, too large, or not a regular file
-                left_out.append(f["path"])
+            except Unverified as e:  # binary, too large, or not a regular file
+                out.append(review.Change(f["path"], f["status"], skipped=str(e)))
                 continue
-            text = review.excerpt(d.rows)
-            if not text:  # only renamed
-                continue
-            part = f"=== {f['path']} ({f['status']}) ===\n{text}\n"
-            if size + len(part) > review.MAX_CHARS:
-                left_out.append(f["path"])
-                continue
-            size += len(part)
-            parts.append(part)
-            diffs[f["path"]] = d
-        if not parts:
-            raise AppError(409, "nothing_to_review", "The changes are too large to send, or are not text." if left_out else "There are no text changes here to review.")
-        reply = self.ask_model("review", review.messages(parts), model, timeout=600, max_tokens=16000)
-        result = review.parse(reply.text)
-        if result is None:
-            raise AppError(502, "ai_bad_answer", "The answer was cut off before it was complete. Try a model with a larger limit." if reply.finish == "length"
-                           else "The model's answer could not be read as a review. Try again, or try another model.")
-        with self.db.write() as c:
-            c.execute("DELETE FROM ai_review WHERE revision_id=?", (rev_id,))
-            review_id = c.execute("INSERT INTO ai_review(revision_id, name, at, summary, left_out) VALUES(?,?,?,?,?)", (rev_id, model, now(), result["summary"], json.dumps(left_out))).lastrowid
-            for f in result["findings"]:
-                d = diffs.get(f["path"])
-                if d:  # a finding about a file that was not sent is not kept; one whose line cannot be verified is kept without a place
-                    c.execute("INSERT INTO ai_finding(review_id, path, line, inline, severity, title, body) VALUES(?,?,?,?,?,?,?)",
-                              (review_id, f["path"], f["line"], int(not d.reason and f["line"] in d.anchors["new"]), f["severity"], f["title"], f["body"]))
-        return self.ai_review(rev_id)
+            out.append(review.Change(f["path"], f["status"], d.rows, anchors=frozenset() if d.reason else frozenset(d.anchors["new"])))
+        return out
+
+    def ai_runs(self, rev_id):
+        self._revision(rev_id)
+        return dict(runs=self.reviewer.runs(rev_id))
+
+    def ai_run(self, run_id):
+        run = self.reviewer.run(run_id)
+        if not run:
+            raise AppError(404, "not_found", "That review does not exist.")
+        self._revision(run["revision_id"])
+        return run
+
+    def start_ai_run(self, rev_id, name=None, profile="quick"):
+        self._revision(rev_id)
+        try:
+            return self.ai_run(self.reviewer.start(rev_id, name, profile))
+        except reviewer.Refused as e:
+            raise AppError(e.status, e.code, e.message) from None
+
+    def cancel_ai_run(self, run_id):
+        self.ai_run(run_id)
+        try:
+            self.reviewer.cancel(run_id)
+        except reviewer.Refused as e:
+            raise AppError(e.status, e.code, e.message) from None
 
     def _finding(self, finding_id):
-        f = self.db.one("""SELECT f.*, v.revision_id FROM ai_finding f JOIN ai_review v ON v.id=f.review_id JOIN revision r ON r.id=v.revision_id
+        f = self.db.one("""SELECT f.*, v.revision_id FROM ai_finding f JOIN ai_run v ON v.id=f.run_id JOIN revision r ON r.id=v.revision_id
                            WHERE f.id=? AND r.instance=? AND f.state='open'""", finding_id, self.instance)
         if not f:
             raise AppError(404, "not_found", "That finding is no longer open.")
@@ -445,16 +451,16 @@ class Service:
         f = self._finding(finding_id)
         body, at = (f"**{f['title']}**\n\n" if f["title"] else "") + f["body"], ("new", f["line"])
         draft = self.add_draft(f["revision_id"], body, f["path"], at, at) if f["inline"] else self.add_draft(f["revision_id"], f"`{f['path']}{':' + str(f['line']) if f['line'] else ''}`\n\n{body}")
-        self._close_finding(finding_id, "drafted")
+        self._close_finding(finding_id, "drafted", draft)
         return draft
 
     def dismiss_ai_finding(self, finding_id):
         self._finding(finding_id)
         self._close_finding(finding_id, "dismissed")
 
-    def _close_finding(self, finding_id, state):
+    def _close_finding(self, finding_id, state, draft_id=None):
         with self.db.write() as c:
-            c.execute("UPDATE ai_finding SET state=? WHERE id=?", (state, finding_id))
+            c.execute("UPDATE ai_finding SET state=?, draft_id=? WHERE id=?", (state, draft_id, finding_id))
 
     def navigation(self):
         return self.navigator.status() if self.navigator else dict(enabled=False, reason="Code navigation is turned off.", languages=[], problems={})
