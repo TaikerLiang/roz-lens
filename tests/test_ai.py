@@ -443,3 +443,60 @@ def test_an_inline_place_needs_a_line_the_request_showed(app, api, rev, fake, mo
     fake.answers = [json.dumps({"summary": "", "findings": [{"path": JAVA, "line": n, "comment": str(n)} for n in (here, elsewhere)]}) if i == first else '{"summary": "", "findings": []}' for i in range(len(parts))]
     r = finished(api, start(api, rev))
     assert [(f["line"], f["inline"], f["shown"]) for f in r["findings"]] == [(here, 1, 1), (elsewhere, 0, 0)]
+
+
+
+def test_cancel_reaches_a_request_whose_stream_is_registered_while_cancel_looks_for_it(app, api, rev, fake, monkeypatch):
+    """Regression for the cancel race (independent review, finding 5), ordered by barriers, not by sleeping. Cancel looks for the run's stream
+    just before the worker registers it. Cancel must set the run's event before it looks: then the worker, which checks the event right after
+    registering, sees it and closes the stream. With the old order the event came after the worker's check, so nobody closed the stream and
+    the run waited for the model. The model here never answers until its stream is closed."""
+    api.put("/api/ai/models/fast", json={"address": fake.address, "model": "model-a", "key": KEY})
+    connecting, looked, past_check, closed, timed_out = (threading.Event() for _ in range(5))
+
+    class Silent:  # a model still thinking: nothing arrives until the stream is closed
+        reply = ai.Reply()
+
+        def close(self):
+            closed.set()
+            past_check.set()
+
+        def __iter__(self):
+            past_check.set()
+            if not closed.wait(5):  # only a guard, so a regression fails instead of hanging
+                timed_out.set()
+                raise ai.AIError("timeout")
+            raise ai.AIError("unreachable")  # what reading a closed stream gives
+
+    class Gateway:
+        def stream(self, messages, max_tokens):
+            connecting.set()
+            assert looked.wait(5)  # cancel has looked for the stream before the worker registers it
+            return Silent()
+
+    class Streams(dict):
+        def get(self, key, default=None):  # only cancel() calls get
+            try:
+                return super().get(key, default)
+            finally:
+                looked.set()
+
+    class Event(threading.Event):
+        def set(self):  # an event set after the lookup comes only once the worker has checked: the window of the race
+            if looked.is_set():
+                past_check.wait(5)
+            super().set()
+
+    class Events(dict):
+        def __setitem__(self, key, value):
+            super().__setitem__(key, Event())
+
+    real = app.service.reviewer._gateway
+    monkeypatch.setattr(app.service.reviewer, "_gateway", lambda name: (Gateway(), real(name)[1]))
+    monkeypatch.setattr(app.service.reviewer, "_streams", Streams())
+    monkeypatch.setattr(app.service.reviewer, "_events", Events())
+    run_id = start(api, rev)
+    assert connecting.wait(5)
+    assert api.post(f"/api/ai/runs/{run_id}/cancel").status_code == 204
+    r = finished(api, run_id)
+    assert r["status"] == "CANCELLED" and closed.is_set() and not timed_out.is_set() and fake.requests == []
