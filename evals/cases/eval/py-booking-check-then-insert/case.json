@@ -1,0 +1,35 @@
+{
+  "id": "py-booking-check-then-insert",
+  "split": "eval",
+  "language": "python",
+  "topics": [
+    "concurrency",
+    "database",
+    "transactions"
+  ],
+  "kind": "buggy",
+  "labels": "authored",
+  "description": "Replaces the unique constraint and IntegrityError handling with a SELECT before the INSERT; two requests can book the same slot.",
+  "expected": [
+    {
+      "id": "E1",
+      "severity": "high",
+      "category": "concurrency",
+      "summary": "Check-then-insert without the unique constraint: concurrent requests can both see the slot free and double-book it.",
+      "any_of": [
+        {
+          "path": "app/booking.py",
+          "line_with": "if not is_free(conn, room_id, slot):",
+          "before": 0,
+          "after": 3
+        },
+        {
+          "path": "db/schema.sql",
+          "line_with": "CREATE TABLE bookings",
+          "before": 0,
+          "after": 0
+        }
+      ]
+    }
+  ]
+}
