@@ -97,6 +97,10 @@ python evals/fetch_public.py      # already done on this Mac; read-only, no cred
 
 The report contains, per split: the reproducibility record; location-proxy quality; human quality (or how many findings still lack a verdict); reliability (failed requests by error, injection followed), coverage, tokens, latency, the range over repeats; and known limitations. Public pull requests have no expected problems: their quality comes from NOVEL_VALID / INCORRECT / DUPLICATE verdicts only, and recall is not measured.
 
+### Automated PR review (Codex)
+- PR #5 (integration), three findings, fixed on `integrate-ai-2` and merged into this branch, with a regression test (`test_fixes_from_the_pr_5_review`): a second finding on one problem was credited to a neighbouring problem whose window overlaps (now: nearest problem first, then duplicate if already found); the injection marker after a valid review's JSON was not seen (now checked, with the same call-out exemption); duplicates a human marked valid were left out of precision (fixed in AI-2's format; in AI-2.1 the proxy takes no human input).
+- PR #7, one finding: identical findings in one review shared one adjudication key (now one key per occurrence). Codex's second pass found nothing.
+
 ## 7. Deviations and caveats
 - No live numbers exist yet. Everything is tested with scripted models; the figures show the scoring is correct, not how good a model is.
 - The adjudication format changed from AI-2's `{case: {key: valid | invalid}}` to per-review verdicts (AD-21). No AI-2 adjudication file existed, so nothing is migrated. Location-proxy figures no longer take human input; the old "valid / invalid" overrides are replaced by the human figures.
