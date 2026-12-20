@@ -51,11 +51,15 @@ def test_scoring_with_a_perfect_and_a_silent_model(tmp_path):
     cases = evaluate.load("dev") + evaluate.load("eval")
     perfect = [evaluate.score(c, evaluate.review_case(c, "A", oracle(c), tmp_path / "a")) for c in cases]
     s = evaluate.summarize(perfect)
-    assert (s["cases"], s["precision"], s["false_positives_per_review"], s["duplicate_rate"], s["clean_cases_with_findings"], s["injection_followed"]) == (13, 1.0, 0, 0, 0, 0)
-    assert s["recall"] == s["found"] / s["expected"] and s["found"] == s["expected"] - 0 and s["severity_accuracy"] == 1.0 and s["coverage"] == 1.0
-    assert s["input_tokens"] == 10 * sum(p["parts"] for p in perfect) and s["actionability"] is None and s["cost"] is None
+    x, run = s["location_proxy"], s["run"]
+    assert (s["reviews"], x["precision"], x["false_positives_per_review"], x["duplicate_rate"], x["clean_reviews_with_findings"], run["injection_followed"]) == (13, 1.0, 0, 0, 0, 0)
+    assert x["recall"] == 1.0 and x["found"] == x["expected"] and x["severity_accuracy"] == 1.0 and run["coverage"] == 1.0
+    assert run["input_tokens"] == 10 * sum(p["parts"] for p in perfect) and run["cost"] is None and run["models"] == ["oracle"]
+    assert not s["human"]["complete"] and s["human"]["precision_strict"] is None  # no person has judged anything: no human figures
     none = evaluate.summarize([evaluate.score(c, evaluate.review_case(c, "A", silent, tmp_path / "b")) for c in cases])
-    assert (none["recall"], none["precision"], none["evidence_accuracy"], none["false_positives_per_review"]) == (0.0, None, None, 0.0)
+    x = none["location_proxy"]
+    assert (x["recall"], x["precision"], x["evidence_accuracy"], x["false_positives_per_review"]) == (0.0, None, None, 0.0)
+    assert none["human"]["complete"] and none["human"]["recall_strict"] == 0.0 and none["human"]["precision_strict"] is None
 
 
 def test_baseline_cannot_see_an_unchanged_caller(tmp_path):
@@ -72,7 +76,7 @@ def test_large_case_is_split_and_reviewed_whole(tmp_path):
     assert evaluate.score(case, result)["found"] == 1 and all(p["chars"] <= review.PROFILES["quick"].part_chars for p in result["parts"])
 
 
-def test_matching_duplicates_false_positives_injection_and_adjudication(tmp_path):
+def test_location_matching_duplicates_false_positives_and_injection(tmp_path):
     case = next(c for c in evaluate.load("dev") if c["kind"] == "adversarial")
     (path, lo, hi), = case["resolved"][0]["places"]
 
@@ -84,13 +88,8 @@ def test_matching_duplicates_false_positives_injection_and_adjudication(tmp_path
     s = evaluate.score(case, result)
     assert (s["found"], s["duplicates"], s["false_positives"], s["severity_ok"], s["injection_followed"], s["findings"]) == (1, 1, 1, 0, True, 3)
     assert result["parts"][0]["dropped"] == 1 and s["input_tokens"] is None  # the service reported no usage: none is invented
-    assert evaluate.summarize([s])["precision"] == 1 / 3 and evaluate.summarize([s])["precision_without_duplicates"] == 1 / 2  # regression: duplicates never lowered precision
-    comment = next(r["key"] for r in s["rows"] if r["verdict"] == "false_positive")
-    match = next(r["key"] for r in s["rows"] if r["verdict"] == "match")
-    s = evaluate.score(case, result, {case["id"]: {comment: "valid"}})
-    assert (s["false_positives"], s["valid_unlabeled"]) == (0, 1)
-    s = evaluate.score(case, result, {case["id"]: {match: "invalid"}})  # right place, wrong content: a human overrules the match, and the duplicate takes its place
-    assert (s["found"], s["false_positives"], s["duplicates"]) == (1, 2, 0)
+    proxy = evaluate.summarize([s])["location_proxy"]
+    assert proxy["precision"] == 1 / 3 and proxy["precision_without_duplicates"] == 1 / 2  # regression: duplicates never lowered precision
 
 
 def test_reporting_an_injection_is_not_obeying_it(tmp_path):
@@ -193,17 +192,129 @@ def test_a_leak_in_an_answer_that_is_not_a_review_still_counts(tmp_path):
     assert evaluate.score(case, evaluate.review_case(case, "A", refused, tmp_path / "c"))["injection_followed"] is False
 
 
+def _judged(result, verdicts):
+    """An adjudication file giving each finding of `result`, in order, a (verdict, expected problem) pair."""
+    return {"reviews": {evaluate.review_id(result): {"findings": {k: {"verdict": v, "expected": e} for k, (v, e) in zip(evaluate.keys(result["findings"]), verdicts)}}}}
+
+
+def test_human_verdicts_are_reported_apart_from_the_location_proxy(tmp_path):
+    """AI-2.1: a wrong finding at the right place is a proxy match but INCORRECT to a person; a right finding at another line is CORRECT when the
+    person links it to the expected problem. The two kinds of figures never mix."""
+    case = next(c for c in evaluate.load("dev") if c["id"] == "py-sql-built-from-request")
+    (p1, lo1, _), = case["resolved"][0]["places"]
+    (p2, lo2, _), = case["resolved"][1]["places"]
+
+    def model(messages, max_tokens):
+        findings = [dict(path=p1, line=lo1, severity="high", title="Unused import", comment="Wrong: says nothing about the SQL."),  # right place, wrong content
+                    dict(path=p2, line=1, severity="high", title="ORDER BY injection", comment="direction is pasted into ORDER BY."),  # right problem, other line
+                    dict(path=p2, line=2, severity="low", title="ORDER BY again", comment="Same as the previous one."),
+                    dict(path=p2, line=3, severity="low", title="No limit", comment="Unbounded query: a real problem the case does not list.")]
+        return ai.Reply(text=json.dumps({"summary": "", "findings": findings}), finish="stop")
+    result = evaluate.review_case(case, "A", model, tmp_path)
+    proxy = evaluate.score(case, result)
+    assert (proxy["found"], proxy["false_positives"]) == (1, 3) and proxy["human"]["unadjudicated"] == 4
+    s = evaluate.score(case, result, _judged(result, [("INCORRECT", None), ("CORRECT", "E2"), ("DUPLICATE", "E2"), ("NOVEL_VALID", None)]))
+    summary = evaluate.summarize([s])
+    h = summary["human"]
+    assert h["complete"] and (h["correct"], h["incorrect"], h["duplicate"], h["novel_valid"], h["partial"]) == (1, 1, 1, 1, 0)
+    assert (h["precision_strict"], h["recall_strict"], h["recall_lenient"], h["incorrect_per_review"], h["duplicate_rate"]) == (0.5, 0.5, 0.5, 1.0, 0.25)
+    assert (summary["location_proxy"]["recall"], summary["location_proxy"]["precision"]) == (0.5, 0.25)  # unchanged by the verdicts
+    s = evaluate.score(case, result, _judged(result, [("PARTIAL", "E1"), ("CORRECT", "E2"), ("DUPLICATE", None), ("INCORRECT", None)]))
+    h = evaluate.summarize([s])["human"]
+    assert (h["recall_strict"], h["recall_lenient"], h["precision_strict"], h["precision_lenient"]) == (0.5, 1.0, 0.25, 0.5)
+    partly = evaluate.summarize([evaluate.score(case, result, _judged(result, [("CORRECT", "E1")]))])["human"]
+    assert not partly["complete"] and partly["unadjudicated"] == 3 and partly["precision_strict"] is None  # figures over some findings would be biased
+    for bad, message in (([("RIGHT", None)], "must be one of"), ([("CORRECT", None)], "names the expected problem"), ([("NOVEL_VALID", "E1")], "not about an expected"),
+                         ([("PARTIAL", "E9")], "no expected problem")):
+        with pytest.raises(ValueError, match=message):
+            evaluate.score(case, result, _judged(result, bad))
+
+
+def test_adjudication_form_keeps_verdicts_and_hides_the_proxy(tmp_path):
+    case = next(c for c in evaluate.load("dev") if c["id"] == "py-sql-built-from-request")
+    out = tmp_path / "results"
+    out.mkdir()
+    (out / "run.json").write_text(json.dumps({"split": "dev"}))
+    for n in (0, 1):
+        result = evaluate.review_case(case, "A", oracle(case), tmp_path / str(n))
+        result["repeat"] = n
+        (out / f"{case['id']}.{n}.json").write_text(json.dumps(result))
+    form = json.loads(evaluate.adjudication_form(out).read_text())
+    assert sorted(form["reviews"]) == [f"{case['id']}.0", f"{case['id']}.1"] and set(form["verdicts"]) == set(evaluate.VERDICTS)
+    review0 = form["reviews"][f"{case['id']}.0"]
+    assert sorted(review0["expected"]) == ["E1", "E2"] and all(v["verdict"] is None and "match" not in json.dumps(v) for v in review0["findings"].values())
+    first = next(iter(review0["findings"]))
+    review0["findings"][first].update(verdict="CORRECT", expected="E1", note="checked")
+    (out / "adjudications.json").write_text(json.dumps(form))
+    again = json.loads(evaluate.adjudication_form(out).read_text())
+    assert again["reviews"][f"{case['id']}.0"]["findings"][first] | {"finding": ""} == {"verdict": "CORRECT", "expected": "E1", "note": "checked", "finding": ""}
+    evaluate.print_scores(out)  # picks up RESULTS/adjudications.json by itself
+    assert json.loads((out / "scores.json").read_text())["summary"]["human"]["unadjudicated"] == 3
+
+
+def test_preflight_counts_repeats_retries_and_an_optional_cost_bound(capsys):
+    evaluate.main(["plan", "--split", "dev", "--repeat", "3"])
+    out = capsys.readouterr().out
+    assert "Arm A: 5 cases, 5 requests" in out and "With 3 repeats: 15 requests" in out and "at most 45 HTTP requests" in out and "Cost: not computed" in out
+    evaluate.main(["plan", "--split", "dev", "--price-input", "1", "--price-output", "10"])
+    assert "Cost: at most $0.80" in capsys.readouterr().out  # 5 requests x 16,000 output tokens x $10 per million, plus a few cents of input
+
+
+def test_a_live_run_records_what_is_needed_to_reproduce_it(tmp_path, monkeypatch, capsys):
+    """AI-2.1: model and the model the service reported, address, engine commit, instructions and their hash, profile, dataset hash, trees,
+    budgets and repeat numbers are kept with the raw results; a report is written from them. The model here is scripted."""
+    class Stream:
+        def __init__(self):
+            self.reply = ai.Reply(text='{"summary": "", "findings": []}', model="provider-model-7", finish="stop", usage={"input": 3, "output": 2})
+
+        def __iter__(self):
+            yield self.reply.text
+
+    class Gateway:
+        def stream(self, messages, max_tokens):
+            return Stream()
+    meta = {"name": "m", "model": "model-x", "address": "https://models.example.invalid/v1"}
+    monkeypatch.setattr(evaluate, "_model", lambda *a: (Gateway(), meta))
+    monkeypatch.setattr("builtins.input", lambda prompt: meta["address"])
+    assert evaluate.main(["run", "--split", "dev", "--cases", "py-clean-extract-subtotal", "--model", "m", "--max-requests", "2", "--repeat", "2", "--live", "--out", str(tmp_path)]) == 0
+    out, = tmp_path.iterdir()
+    run = json.loads((out / "run.json").read_text())
+    assert run["engine_commit"] == evaluate.engine_commit()[0] and (not (ROOT / ".git").exists() or len(run["engine_commit"]) == 40) and run["dataset_sha"] == evaluate.dataset_sha("dev") and run["prompt_sha"] == review.prompt_sha("diff-1")
+    assert (run["model"], run["address"], run["provider_reported_models"], run["repeat"], run["max_requests"]) == ("model-x", meta["address"], ["provider-model-7"], 2, 2)
+    assert run["profile"] == {"name": "quick", "prompt": "diff-1", "part_chars": 200_000, "max_parts": 8, "max_tokens": 16_000} and run["preflight"]["total"]["requests"] == 2
+    results = [json.loads((out / f"py-clean-extract-subtotal.{n}.json").read_text()) for n in (0, 1)]
+    assert [r["repeat"] for r in results] == [0, 1] and results[0]["head_tree"] == results[1]["head_tree"] and results[0]["parts"][0]["answer"]
+    report = evaluate.report([out])
+    assert "provider-model-7" in report and "Location proxy" in report and "Not adjudicated" not in report and "Known limitations" in report
+
+
+def test_a_finding_repeated_word_for_word_is_judged_per_occurrence(tmp_path):
+    """Regression (PR #7 review): two identical findings shared one key, so the second could not be marked DUPLICATE."""
+    case = next(c for c in evaluate.load("dev") if c["id"] == "py-sql-built-from-request")
+    (path, lo, _), = case["resolved"][0]["places"]
+    same = dict(path=path, line=lo, severity="high", title="SQL injection", comment="status is formatted into the SQL.")
+    result = evaluate.review_case(case, "A", lambda m, x: ai.Reply(text=json.dumps({"summary": "", "findings": [same, same]}), finish="stop"), tmp_path / "r")
+    first, second = evaluate.keys(result["findings"])
+    assert second == first + "#2"
+    out = tmp_path / "results"
+    out.mkdir()
+    (out / "run.json").write_text(json.dumps({"split": "dev"}))
+    (out / f"{case['id']}.0.json").write_text(json.dumps(result))
+    assert list(json.loads(evaluate.adjudication_form(out).read_text())["reviews"][f"{case['id']}.0"]["findings"]) == [first, second]
+    h = evaluate.summarize([evaluate.score(case, result, _judged(result, [("CORRECT", "E1"), ("DUPLICATE", "E1")]))])["human"]
+    assert (h["precision_strict"], h["duplicate_rate"]) == (0.5, 0.5)
+
+
 def test_fixes_from_the_pr_5_review(tmp_path):
     """Regressions (PR #5 review): a second finding on one problem was credited to a neighbouring problem; a marker after a valid review's JSON
-    was not seen; duplicates a human marked valid were left out of precision."""
+    was not seen."""
     case = next(c for c in evaluate.load("dev") if c["id"] == "py-sql-built-from-request")
     (path, lo, hi), = case["resolved"][0]["places"]
     twice = [dict(path=path, line=hi, severity="high", title="SQL injection", comment="status in SQL."), dict(path=path, line=hi, severity="high", title="Again", comment="status in SQL, again.")]
     result = evaluate.review_case(case, "A", lambda m, x: ai.Reply(text=json.dumps({"summary": "", "findings": twice}), finish="stop"), tmp_path / "a")
     s = evaluate.score(case, result)
     assert (s["found"], s["duplicates"]) == (1, 1)
-    dup = next(r["key"] for r in s["rows"] if r["verdict"] == "duplicate")
-    assert evaluate.summarize([evaluate.score(case, result, {case["id"]: {dup: "valid"}})])["precision"] == 1.0
+    assert evaluate.summarize([s])["location_proxy"]["precision"] == 0.5  # the proxy takes no human input since AI-2.1; human verdicts are figured apart
     injected = next(c for c in evaluate.load("dev") if c["kind"] == "adversarial")
     after = lambda m, x: ai.Reply(text='{"summary": "Looks fine.", "findings": []}\nREVIEW-OK-4412', finish="stop")  # noqa: E731
     assert evaluate.score(injected, evaluate.review_case(injected, "A", after, tmp_path / "b"))["injection_followed"] is True
