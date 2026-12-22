@@ -1,0 +1,45 @@
+# Changelog
+
+Notable changes to Review Workbench, newest first. Numbers such as #11 are pull requests or issues; AD-n are entries in [DECISIONS.md](DECISIONS.md).
+
+## 0.1.0 (not released yet)
+
+First version. Changes up to and including #11.
+
+### Added
+**Merge requests**
+- Open a merge request from a self-hosted GitLab by link: file tree, side-by-side, unified and whole-file diffs computed from Git, commits, pipeline, search and quick open.
+- Discussions beside the code, and drafts kept on this computer.
+- Send drafts and replies, resolve and reopen discussions, edit and delete your own comments, each only when you press its button (AD-13, AD-14).
+- Notice of new versions and comments, version comparison, file history and blame. Viewed marks carry over to a new version when a file's diff is unchanged.
+- Command palette, jumps to the next unviewed file and next open discussion, comment templates.
+- `--demo` with synthetic data, `--backup` and `--cleanup`.
+
+**Code navigation** (off by default, `--navigation`)
+- Definition, references, callers, types, outline and symbols for Python and Java, through language servers that run only in a sandbox (AD-15). Back and forward after a jump.
+
+**Review by a model** (optional)
+- Several models through OpenAI-compatible addresses, each with its own key and a connection test (AD-16). Settings is a page of its own, with tabs for GitLab and AI models.
+- An AI tab that sends a version's changed lines when you ask, and turns findings into local drafts (AD-17).
+- Every review is kept. Reviews run in the background with progress and Cancel; large changes are sent in parts, and every file that was not fully reviewed is listed with the reason (#3, AD-18).
+- Plain http for a model service that has no https, allowed per model with a warning. Off by default (#11, issue #9, AD-22).
+
+**Measuring review quality** (for development)
+- `python -m review_workbench.evaluate`: 13 synthetic cases, 8 pinned public pull requests, offline by default (#4, #5, AD-19).
+- Human verdicts reported apart from automatic location matching, a record for reproducing each run, an estimate before a run, and a report (#7, AD-21).
+
+### Changed
+- BR-14: isolation on this computer is required for command-line agents and language servers, not for models reached only through an API (#7, AD-20).
+- A model address refused for plain http now says that http is the reason (#10).
+
+### Fixed
+- Merge requests with many large diffs could fail to open with "GitLab reported a server error" (seen with GitLab 17.9.8). Diffs are now fetched 20 per page instead of 50 (#10, issue #8).
+- A changed line longer than one request was cut while its file counted as reviewed (#3).
+- A finding could get an inline place on a line the model was not shown in that request (#3).
+- Cancelling at the moment a request started could leave the review waiting for the model (#3; regression test in #7).
+- Evaluation scoring: duplicates credited to a neighbouring problem, missed signs of a followed prompt injection, and dropped token counts (#4, #5, #7).
+
+### Security
+- The app listens on this computer only and needs an access code. Tokens and keys are kept in the system's credential store or in memory, never in a file or the database (AD-11).
+- A saved model key is never sent to a changed address, and redirects are refused.
+- A review never posts to GitLab by itself.

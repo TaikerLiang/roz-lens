@@ -73,4 +73,6 @@ Browser tests use an installed Chrome or Chromium; set `RW_CHROMIUM=/path/to/chr
 ## Change dependencies
 Edit `pyproject.toml`, then `uv lock` and `uv export --locked --no-header --all-groups --format requirements-txt -o requirements.lock`. For the interface, use `npm install --save-exact`.
 
+What changed: [CHANGELOG.md](CHANGELOG.md).
+
 Specifications: `PRODUCT_SPEC.md`, `ARCHITECTURE.md`, `SECURITY_SPEC.md`, `UI_UX_SPEC.md`, `DECISIONS.md`, `ROADMAP.md`. Current plan: `M1A_PLAN.md`.
