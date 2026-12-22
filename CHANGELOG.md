@@ -2,7 +2,7 @@
 
 Notable changes to Review Workbench, newest first. Numbers such as #11 are pull requests or issues; AD-n are entries in [DECISIONS.md](DECISIONS.md).
 
-## 0.1.0 (not released yet)
+## 0.1.0 (2026-12-23)
 
 First version. Changes up to and including #11.
 
