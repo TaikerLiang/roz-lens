@@ -187,8 +187,8 @@ def test_models_and_keys(app, api, fake):
     assert api.post("/api/ai/models/fast/test").json()["error"] == "no_model"
     save = lambda name, **k: api.put(f"/api/ai/models/{name}", json={"address": fake.address, "model": "model-a", **k})  # noqa: E731
     assert save("fast", key=KEY).status_code == 204 and save("Careful one", model="vendor/model-b:latest").status_code == 204
-    assert api.get("/api/ai/models").json()["models"] == [{"name": "Careful one", "address": fake.address, "model": "vendor/model-b:latest", "key": False, "default": False},
-                                                         {"name": "fast", "address": fake.address, "model": "model-a", "key": True, "default": True}]
+    assert api.get("/api/ai/models").json()["models"] == [{"name": "Careful one", "address": fake.address, "model": "vendor/model-b:latest", "allow_http": False, "key": False, "default": False},
+                                                         {"name": "fast", "address": fake.address, "model": "model-a", "allow_http": False, "key": True, "default": True}]
     r = api.post("/api/ai/models/fast/test").json()
     assert (r["reply"], r["model"], r["usage"]) == ("Hello there", "real-model-1", {"input": 7, "output": 3})
     assert fake.requests[0][2]["messages"] == [{"role": "user", "content": "Reply with the single word: ready"}] and len(fake.requests) == 1  # one fixed sentence, no code
@@ -504,3 +504,23 @@ def test_cancel_reaches_a_request_whose_stream_is_registered_while_cancel_looks_
     assert api.post(f"/api/ai/runs/{run_id}/cancel").status_code == 204
     r = finished(api, run_id)
     assert r["status"] == "CANCELLED" and closed.is_set() and not timed_out.is_set() and fake.requests == []
+
+
+def test_plain_http_elsewhere_only_when_allowed_for_that_model(app, api, fake):
+    """Issue #9, AD-22: a service that only has http can be used after the user allows it for that model; the permission belongs to that address."""
+    address = fake.address.replace("127.0.0.1", "localhost")  # a name, so not one of the two literal addresses that are always accepted
+    save = lambda **k: api.put("/api/ai/models/inside", json={"address": address, "model": "model-a", "key": KEY, **k})  # noqa: E731
+    r = save()
+    assert (r.status_code, r.json()["error"]) == (400, "ai_plain_http") and api.get("/api/ai/models").json()["models"] == []
+    assert save(allow_http=True).status_code == 204
+    m, = api.get("/api/ai/models").json()["models"]
+    assert (m["address"], m["allow_http"]) == (address, True) and api.post("/api/ai/models/inside/test").json()["reply"] == "Hello there"
+    assert save(address="http://other.example/v1").status_code == 400  # another address needs its own permission
+    assert save(address="https://host/v1", allow_http=True).status_code == 204 and api.get("/api/ai/models").json()["models"][0]["allow_http"] is False
+    for bad in ("http://user:pw@host/v1", "http://host/v1?key=x", "http://host/a/../b", "ftp://host"):  # only the http rule is relaxed
+        with pytest.raises(ai.AIError) as e:
+            ai.check_address(bad, allow_http=True)
+        assert e.value.code == "bad_address"
+    with app.service.db.write() as c:  # a stored http address without the permission is still refused when used
+        c.execute("UPDATE ai_model SET address=?, allow_http=0", (address,))
+    assert api.post("/api/ai/models/inside/test").json()["error"] == "ai_plain_http" and len(fake.requests) == 1
