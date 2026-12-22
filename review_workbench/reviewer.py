@@ -14,7 +14,7 @@ from . import ai, review
 
 ACTIVE = ("QUEUED", "PLANNING", "COLLECTING_CONTEXT", "REVIEWING", "VERIFYING")
 FINAL = ("COMPLETED", "PARTIAL", "FAILED", "CANCELLED", "INTERRUPTED")
-FATAL = {"no_key", "bad_address", "key_rejected", "not_found", "redirect_refused", "tls_error"}  # every later request of the run would fail the same way
+FATAL = {"no_key", "bad_address", "plain_http", "key_rejected", "not_found", "redirect_refused", "tls_error"}  # every later request of the run would fail the same way
 MAX_WAITING = 4  # runs queued or running at once, over all merge requests
 log = logging.getLogger(__name__)
 

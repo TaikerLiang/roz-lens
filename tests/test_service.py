@@ -1,6 +1,10 @@
 """Revisions, discussions, drafts and progress through the HTTP API."""
+import json
+
 import pytest
 from conftest import PROJECT
+
+from review_workbench.gitlab import GitLabError, ReadClient
 
 S = "src/main/java/com/acme/checkout/payment/PaymentService.java"
 
@@ -100,6 +104,26 @@ def test_older_gitlab_without_the_diffs_endpoint(app, api):
     demo.overrides |= {mr + "/changes": {"changes": demo.diffs(42)}, mr + "/diffs": 404}
     rev = api.post("/api/open", json={"project": PROJECT, "iid": 42}).json()["revision"]
     assert api.get(f"/api/revisions/{rev}/diff", params={"path": S}).json()["no_inline"] is None
+
+
+def test_many_diffs_are_fetched_in_small_pages(app, api, monkeypatch):
+    """Regression (issue #8): GitLab 17.9.8 answered 500 for a page of 50 large diffs, so a merge request with 47 files could not be opened."""
+    demo, asked, real = app.service.demo, [], ReadClient.get
+    diffs = demo.diffs(42)
+    many = diffs + [{**diffs[0], "old_path": f"extra/{i}.txt", "new_path": f"extra/{i}.txt"} for i in range(47 - len(diffs))]
+    demo.overrides[f"/projects/{PROJECT}/merge_requests/42/diffs"] = many
+
+    def heavy(self, op, **k):
+        if op == "mr_diffs":
+            asked.append((k["page"], k["per_page"]))
+            if k["per_page"] > 20:
+                raise GitLabError("http_error", 500)
+        return real(self, op, **k)
+    monkeypatch.setattr(ReadClient, "get", heavy)
+    r = api.post("/api/open", json={"project": PROJECT, "iid": 42})
+    assert r.status_code == 200, r.text
+    snapshot = json.loads(app.service.db.one("SELECT snapshot FROM revision WHERE id=?", r.json()["revision"])["snapshot"])
+    assert asked == [(1, 20), (2, 20), (3, 20)] and snapshot["diffs"] == many
 
 
 def test_only_reads_reach_gitlab(app, api, rev):

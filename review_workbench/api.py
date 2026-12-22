@@ -138,7 +138,7 @@ def create_app(service: Service, port: int, announce, static: Path | None = None
 
     @app.exception_handler(AIError)
     async def ai_error(_, e):
-        return error({"bad_address": 400, "no_key": 409}.get(e.code, 502), "ai_" + e.code, e.message)
+        return error({"bad_address": 400, "plain_http": 400, "no_key": 409}.get(e.code, 502), "ai_" + e.code, e.message)
 
     @app.exception_handler(GitError)
     async def git_error(_, e):

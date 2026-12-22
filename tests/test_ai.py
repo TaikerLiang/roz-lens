@@ -140,7 +140,11 @@ def test_failures_are_named_and_never_repeat_the_key(gateway, fake, mode, code, 
 
 
 def test_what_cannot_be_sent(fake):
-    for bad in ("http://example.com/v1", "https://user:pw@host/v1", "https://host/v1?key=x", "ftp://host", "https:///v1", "https://host/a/../b", "host/v1", ""):
+    for remote in ("http://example.com/v1", "http://models.internal.example/team/v1", "http://localhost.example/v1"):
+        with pytest.raises(ai.AIError) as e:  # issue #9: refused as before, but the message now says that http is the reason
+            ai.check_address(remote)
+        assert e.value.code == "plain_http" and "plain http" in e.value.message and "unencrypted" in e.value.message
+    for bad in ("https://user:pw@host/v1", "https://host/v1?key=x", "ftp://host", "https:///v1", "https://host/a/../b", "host/v1", ""):
         with pytest.raises(ai.AIError) as e:
             ai.check_address(bad)
         assert e.value.code == "bad_address"

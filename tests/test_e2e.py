@@ -560,6 +560,9 @@ def test_add_and_test_an_ai_model(app, visit):
         page.get_by_label("Address").fill("ftp://nope")
         page.get_by_role("button", name="Save").click()
         page.get_by_text("Enter the address as https://host/path").wait_for()
+        page.get_by_label("Address").fill("http://models.internal.example/v1")
+        page.get_by_role("button", name="Save").click()
+        page.get_by_text("This address uses plain http, which is accepted only for this computer").wait_for()
         page.get_by_role("button", name="Cancel").click()
         row.get_by_role("button", name="Remove").click()
         page.get_by_text("No models yet.").wait_for()
@@ -567,7 +570,7 @@ def test_add_and_test_an_ai_model(app, visit):
         page.get_by_text("no GitLab connection to set up").wait_for()
         page.get_by_role("link", name="Back to merge requests").click()
         page.get_by_role("button", name="Retry temporary card failures").first.wait_for()
-        assert all("502" in x or "400" in x for x in page.problems) and len(page.problems) == 2  # the two failures asked for above
+        assert all("502" in x or "400" in x for x in page.problems) and len(page.problems) == 3  # the three failures asked for above
         page.problems.clear()
     finally:
         fake.close()

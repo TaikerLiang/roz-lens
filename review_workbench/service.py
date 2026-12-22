@@ -160,7 +160,7 @@ class Service:
             snapshot["diffs"] = json.loads(self.db.one("SELECT snapshot FROM revision WHERE id=?", latest["id"])["snapshot"])["diffs"]
         else:
             try:
-                snapshot["diffs"], _ = c.pages("mr_diffs", **key)
+                snapshot["diffs"], _ = c.pages("mr_diffs", per_page=20, **key)  # GitLab 17.9 can fail with a 500 when one page carries 50 large diffs
             except GitLabError as e:
                 if e.code != "not_found":
                     raise
