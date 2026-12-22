@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 MAX_INPUT, MAX_OUTPUT, DEADLINE = 2_000_000, 4 << 20, 600  # characters sent, bytes received, seconds for one answer
 MESSAGES = {
     "bad_address": "Enter the address as https://host/path, without a user name or query.",
+    "plain_http": "This address uses plain http, which is accepted only for this computer (127.0.0.1): the API key and your code would cross the network unencrypted. Use the service's https address.",
     "no_key": "Enter the API key for this model in Settings.",
     "unreachable": "The model service could not be reached.",
     "tls_error": "The model service's certificate is not trusted on this computer.",
@@ -49,7 +50,9 @@ def check_address(url):
     """The base address of an OpenAI-compatible API, such as https://host/v1. Plain http is accepted for this computer only."""
     u = urllib.parse.urlsplit(url.strip())
     path = re.sub(r"/chat/completions/?$", "", u.path).rstrip("/")
-    if not u.hostname or u.username or u.password or u.query or u.fragment or not (u.scheme == "https" or (u.scheme == "http" and u.hostname in ("127.0.0.1", "::1"))) \
+    if u.scheme == "http" and u.hostname and u.hostname not in ("127.0.0.1", "::1"):
+        raise AIError("plain_http")
+    if not u.hostname or u.username or u.password or u.query or u.fragment or u.scheme not in ("https", "http") \
             or not re.fullmatch(r"[A-Za-z0-9._~/\-]*", path) or ".." in path:
         raise AIError("bad_address")
     return f"{u.scheme}://{u.netloc}{path}"
