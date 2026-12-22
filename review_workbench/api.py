@@ -191,8 +191,8 @@ def create_app(service: Service, port: int, announce, static: Path | None = None
 
     @app.put("/api/ai/models/{name}", status_code=204)
     def save_ai_model(name: ModelName, address: Annotated[str, Body(min_length=1, max_length=500)], model: Annotated[str, Body(pattern=r"^[A-Za-z0-9][A-Za-z0-9._:/@\-]{0,199}$")],
-                      key: Annotated[str, Body(pattern=r"^[\x21-\x7e]{0,500}$")] = "", remember: Annotated[bool, Body()] = False):
-        s.save_ai_model(name, address, model, key, remember)
+                      key: Annotated[str, Body(pattern=r"^[\x21-\x7e]{0,500}$")] = "", remember: Annotated[bool, Body()] = False, allow_http: Annotated[bool, Body()] = False):
+        s.save_ai_model(name, address, model, key, remember, allow_http)
 
     @app.delete("/api/ai/models/{name}", status_code=204)
     def delete_ai_model(name: ModelName):

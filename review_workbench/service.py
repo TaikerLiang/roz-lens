@@ -329,18 +329,19 @@ class Service:
     # --- models ----------------------------------------------------------------------------------------------------
     def ai_models(self):
         default = self.setting("ai_default")
-        return dict(can_remember=self.ai_keys.can_remember, models=[dict(name=m["name"], address=m["address"], model=m["model"], key=bool(self.ai_keys.get("ai:" + m["name"])), default=m["name"] == default)
-                                                                     for m in self.db.all("SELECT name, address, model FROM ai_model ORDER BY name COLLATE NOCASE")])
+        return dict(can_remember=self.ai_keys.can_remember, models=[dict(name=m["name"], address=m["address"], model=m["model"], allow_http=bool(m["allow_http"]), key=bool(self.ai_keys.get("ai:" + m["name"])), default=m["name"] == default)
+                                                                     for m in self.db.all("SELECT name, address, model, allow_http FROM ai_model ORDER BY name COLLATE NOCASE")])
 
-    def save_ai_model(self, name, address, model, key, remember):
-        address = ai.check_address(address)
+    def save_ai_model(self, name, address, model, key, remember, allow_http=False):
+        address = ai.check_address(address, allow_http)
         old = self.db.one("SELECT address FROM ai_model WHERE name=?", name)
         if not old and self.db.one("SELECT COUNT(*) AS n FROM ai_model")["n"] >= 20:
             raise AppError(409, "too_many", "Remove a model before adding another.")
         if old and old["address"] != address and not key:  # a stored key is never sent to a new address
             self.forget_ai_key(name)
         with self.db.write() as c:
-            c.execute("INSERT INTO ai_model VALUES(?,?,?,?) ON CONFLICT(name) DO UPDATE SET address=excluded.address, model=excluded.model", (name, address, model, now()))
+            c.execute("INSERT INTO ai_model(name, address, model, created_at, allow_http) VALUES(?,?,?,?,?) ON CONFLICT(name) DO UPDATE SET address=excluded.address, model=excluded.model, allow_http=excluded.allow_http",
+                      (name, address, model, now(), int(allow_http and address.startswith("http:"))))
         if key:
             if not remember:
                 self.forget_ai_key(name)  # otherwise an older stored key would come back after a restart
@@ -364,7 +365,7 @@ class Service:
         self.put_setting("ai_default", name)
 
     def _ai_model(self, name):
-        m = self.db.one("SELECT name, address, model FROM ai_model WHERE name=?", name or self.setting("ai_default") or "")
+        m = self.db.one("SELECT name, address, model, allow_http FROM ai_model WHERE name=?", name or self.setting("ai_default") or "")
         if not m:
             raise AppError(404, "no_model", "Add a model in Settings first.")
         return m
@@ -372,7 +373,7 @@ class Service:
     def _gateway(self, name, timeout=120):
         """The one place a model's key is read: for the connection test here, and for reviews in reviewer.py."""
         m = self._ai_model(name)
-        return ai.Gateway(m["address"], self.ai_keys.get("ai:" + m["name"]), m["model"], self.ca_file, timeout), m
+        return ai.Gateway(m["address"], self.ai_keys.get("ai:" + m["name"]), m["model"], self.ca_file, timeout, bool(m["allow_http"])), m
 
     def _gateway_checked(self, name):
         try:

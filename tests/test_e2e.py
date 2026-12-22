@@ -562,8 +562,11 @@ def test_add_and_test_an_ai_model(app, visit):
         page.get_by_text("Enter the address as https://host/path").wait_for()
         page.get_by_label("Address").fill("http://models.internal.example/v1")
         page.get_by_role("button", name="Save").click()
-        page.get_by_text("This address uses plain http, which is accepted only for this computer").wait_for()
-        page.get_by_role("button", name="Cancel").click()
+        page.get_by_text("This address uses plain http: the API key").wait_for()
+        page.get_by_label("Allow plain http for this address").check()
+        page.get_by_role("button", name="Save").click()
+        row.get_by_text("Unencrypted http").wait_for()
+        assert row.get_by_text("No key").count() == 1  # the key did not follow to the new address
         row.get_by_role("button", name="Remove").click()
         page.get_by_text("No models yet.").wait_for()
         page.get_by_role("tab", name="GitLab").click()

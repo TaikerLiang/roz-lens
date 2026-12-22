@@ -55,6 +55,7 @@ MIGRATIONS = [
         state TEXT NOT NULL DEFAULT 'open', draft_id INTEGER)""",
      "INSERT INTO ai_finding_new(id, run_id, path, line, inline, severity, title, body, state) SELECT id, review_id, path, line, inline, severity, title, body, state FROM ai_finding",
      "DROP TABLE ai_finding", "DROP TABLE ai_review", "ALTER TABLE ai_finding_new RENAME TO ai_finding"],
+    ["ALTER TABLE ai_model ADD COLUMN allow_http INTEGER NOT NULL DEFAULT 0"],  # the user accepted plain http for this model's address
 ]
 
 
