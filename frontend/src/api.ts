@@ -31,7 +31,7 @@ export class ApiError extends Error { constructor(public status: number, public 
 
 let csrf: string | null = null
 let onSignedOut = () => {}
-export const session = { set: (token: string | null) => { csrf = token }, whenEnded: (f: () => void) => { onSignedOut = f } }
+export const session = { set: (token: string) => { csrf = token }, whenEnded: (f: () => void) => { onSignedOut = f } }
 
 export async function api<T = void>(method: string, path: string, body?: unknown): Promise<T> {
   let r: Response

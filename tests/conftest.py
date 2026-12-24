@@ -29,12 +29,12 @@ class App:
     def __init__(self, home, **options):
         if options.get("navigation") is True:
             options["navigation"] = TOOLS
-        self.service, self.codes = build(Path(home), demo=True, **options), []
+        self.service = build(Path(home), demo=True, **options)
         self.sock = socket.socket()
         self.sock.bind(("127.0.0.1", 0))
         self.port = self.sock.getsockname()[1]
         self.url = f"http://127.0.0.1:{self.port}"
-        self.app = create_app(self.service, self.port, self.codes.append, STATIC if (STATIC / "index.html").exists() else None)
+        self.app = create_app(self.service, self.port, STATIC if (STATIC / "index.html").exists() else None)
         self.server = uvicorn.Server(uvicorn.Config(self.app, log_level="error", access_log=False, timeout_graceful_shutdown=1))
         self.thread = threading.Thread(target=lambda: self.server.run(sockets=[self.sock]), daemon=True)
         self.thread.start()
@@ -44,7 +44,7 @@ class App:
     @contextmanager
     def client(self):
         with httpx.Client(base_url=self.url, headers={"Origin": self.url}, timeout=30) as c:
-            c.headers["X-CSRF-Token"] = c.post("/api/session", json={"code": self.codes[-1]}).json()["csrf"]
+            c.headers["X-CSRF-Token"] = c.post("/api/session").json()["csrf"]
             yield c
 
     def stop(self):
@@ -144,8 +144,6 @@ def visit(browser):
         page.on("request", lambda r: None if r.url.startswith((app.url, "data:", "blob:")) else page.problems.append("external: " + r.url))
         pages.append(page)
         page.goto(app.url)
-        page.fill("#code", app.codes[-1])
-        page.get_by_role("button", name="Continue").click()
         page.get_by_label("Open a merge request").wait_for()
         return page
     yield _visit
