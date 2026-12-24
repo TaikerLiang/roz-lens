@@ -44,7 +44,7 @@ With it on, in a Python or Java file: F12 or Ctrl/Cmd + click goes to the defini
 - A language server and its runtime must be installed in a folder of their own, not directly in your home folder.
 
 ## AI models (optional)
-Settings → AI models (its own tab, next to GitLab). Add a model with a name of your own, the address of an OpenAI-compatible API (such as `https://host/v1`), the model's name at that service, and an API key. If an internal service only has plain http, tick “Allow plain http for this address”: the key and the code then cross that network unencrypted. Test sends one fixed sentence, and no code, to check that the three work together.
+Settings → AI models (its own tab, next to GitLab). Add a model with a name of your own, the address of an OpenAI-compatible API (such as `https://host/v1`), the model's name at that service, and an API key. An `http://` address works too; the key and the code then cross the network unencrypted. Test sends one fixed sentence, and no code, to check that the three work together.
 
 - You can add several models, for example from different providers or through one internal gateway, and choose the default.
 - A key is kept in this computer's secure credential store, or in memory until the app stops. It is never written to a file or the database. If you change a model's address, enter its key again.

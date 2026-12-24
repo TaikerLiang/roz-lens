@@ -130,7 +130,7 @@ def create_app(service: Service, port: int, static: Path | None = None) -> FastA
 
     @app.exception_handler(AIError)
     async def ai_error(_, e):
-        return error({"bad_address": 400, "plain_http": 400, "no_key": 409}.get(e.code, 502), "ai_" + e.code, e.message)
+        return error({"bad_address": 400, "no_key": 409}.get(e.code, 502), "ai_" + e.code, e.message)
 
     @app.exception_handler(GitError)
     async def git_error(_, e):
@@ -181,8 +181,8 @@ def create_app(service: Service, port: int, static: Path | None = None) -> FastA
 
     @app.put("/api/ai/models/{name}", status_code=204)
     def save_ai_model(name: ModelName, address: Annotated[str, Body(min_length=1, max_length=500)], model: Annotated[str, Body(pattern=r"^[A-Za-z0-9][A-Za-z0-9._:/@\-]{0,199}$")],
-                      key: Annotated[str, Body(pattern=r"^[\x21-\x7e]{0,500}$")] = "", remember: Annotated[bool, Body()] = False, allow_http: Annotated[bool, Body()] = False):
-        s.save_ai_model(name, address, model, key, remember, allow_http)
+                      key: Annotated[str, Body(pattern=r"^[\x21-\x7e]{0,500}$")] = "", remember: Annotated[bool, Body()] = False):
+        s.save_ai_model(name, address, model, key, remember)
 
     @app.delete("/api/ai/models/{name}", status_code=204)
     def delete_ai_model(name: ModelName):

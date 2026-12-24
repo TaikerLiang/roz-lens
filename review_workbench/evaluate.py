@@ -346,10 +346,10 @@ def preflight(plans, prof, repeat, price_input=None, price_output=None):
 def _model(home, name, ca_file):
     from .credentials import TokenStore, secure_backend
     from .db import Database
-    m = Database(home / "review.db").one("SELECT name, address, model, allow_http FROM ai_model WHERE name=?", name)
+    m = Database(home / "review.db").one("SELECT name, address, model FROM ai_model WHERE name=?", name)
     if not m:
         raise SystemExit(f"There is no model called {name!r} in {home}. Add it in the app's Settings.")
-    return ai.Gateway(m["address"], TokenStore(secure_backend()).get("ai:" + name), m["model"], ca_file, review.READ_TIMEOUT, bool(m["allow_http"])), m
+    return ai.Gateway(m["address"], TokenStore(secure_backend()).get("ai:" + name), m["model"], ca_file, review.READ_TIMEOUT), m
 
 
 def streamed(gateway):

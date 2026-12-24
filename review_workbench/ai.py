@@ -14,8 +14,7 @@ from dataclasses import dataclass, field
 
 MAX_INPUT, MAX_OUTPUT, DEADLINE = 2_000_000, 4 << 20, 600  # characters sent, bytes received, seconds for one answer
 MESSAGES = {
-    "bad_address": "Enter the address as https://host/path, without a user name or query.",
-    "plain_http": "This address uses plain http: the API key and your code would cross the network unencrypted. Use the service's https address, or, if it has none, allow plain http for this model in Settings.",
+    "bad_address": "Enter the full address, such as https://host/v1 (http works too), without a user name or query.",
     "no_key": "Enter the API key for this model in Settings.",
     "unreachable": "The model service could not be reached.",
     "tls_error": "The model service's certificate is not trusted on this computer.",
@@ -46,15 +45,11 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None  # following one could send the key to another server
 
 
-def check_address(url, allow_http=False):
-    """The base address of an OpenAI-compatible API, such as https://host/v1. Plain http is accepted for this computer, and elsewhere only when
-    the user allowed it for this model (AD-22)."""
+def check_address(url):
+    """The base address of an OpenAI-compatible API, such as https://host/v1, over https or plain http (AD-24). Refuses only what could not work."""
     u = urllib.parse.urlsplit(url.strip())
     path = re.sub(r"/chat/completions/?$", "", u.path).rstrip("/")
-    if u.scheme == "http" and u.hostname and u.hostname not in ("127.0.0.1", "::1") and not allow_http:
-        raise AIError("plain_http")
-    if not u.hostname or u.username or u.password or u.query or u.fragment or u.scheme not in ("https", "http") \
-            or not re.fullmatch(r"[A-Za-z0-9._~/\-]*", path) or ".." in path:
+    if u.scheme not in ("https", "http") or not u.hostname or u.username or u.password or u.query or u.fragment or not re.fullmatch(r"[!-~]*", path):
         raise AIError("bad_address")
     return f"{u.scheme}://{u.netloc}{path}"
 
@@ -145,12 +140,12 @@ def _whole(raw):
 
 
 class Gateway:
-    def __init__(self, address, key, model, ca_file=None, timeout=120, allow_http=False):
-        self._url, self._key, self.model, self._timeout = check_address(address, allow_http) + "/chat/completions", key, model, timeout
+    def __init__(self, address, key, model, ca_file=None, timeout=120):
+        self._url, self._key, self.model, self._timeout = check_address(address) + "/chat/completions", key, model, timeout
         if not key:
             raise AIError("no_key")
         https = urllib.request.HTTPSHandler(context=ssl.create_default_context(cafile=ca_file))
-        local = [urllib.request.ProxyHandler({})] if self._url.startswith("http://") else []  # neither this computer nor an unencrypted service is reached through a proxy
+        local = [urllib.request.ProxyHandler({})] if self._url.startswith("http://") else []  # this computer and internal http services are reached directly, not through a proxy
         self._open = urllib.request.build_opener(_NoRedirect, https, *local).open
 
     def __repr__(self):
