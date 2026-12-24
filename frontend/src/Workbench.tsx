@@ -106,7 +106,7 @@ function Loaded({ id, prefs, save, demo, rev }: Props & { rev: Revision }) {
   }
   const pane = tab && { rev, tab, prefs, jump: jump?.path === tab.path ? jump : null, jumped, onTop: remember, navigation, goto }, key = tab && tab.kind + tab.path + tab.commit
 
-  return <div className="workbench" style={{ gridTemplateColumns: `${prefs.left_open ? `${prefs.left}px 5px` : '0 0'} minmax(0, 1fr) ${prefs.right_open ? `5px ${prefs.right}px` : '0 0'}` }}>
+  return <div className="workbench" style={{ gridTemplateColumns: `${prefs.left_open ? `${prefs.left}px 5px` : '0 0'} minmax(0, 1fr) ${prefs.right_open ? `5px ${prefs.right}px` : '0 28px'}` }}>
     <header className="bar">
       <a href="#/" aria-label="Back to merge requests">←</a><strong className="title" title={rev.mr.title}>{rev.mr.title}</strong><span className="hint">{rev.project} !{rev.mr.iid}</span>
       <span className="grow" />{demo && <span className="tag">Demo data</span>}
@@ -144,7 +144,7 @@ function Loaded({ id, prefs, save, demo, rev }: Props & { rev: Revision }) {
       {tab?.kind === 'file' && <FilePane key={key} {...pane!} openCommit={sha => open({ kind: 'diff', path: tab.path, commit: sha })} />}
     </main>
     {prefs.right_open ? <Divider flip label="Resize review panel" value={prefs.right} min={240} max={800} onChange={right => save({ right })} /> : <span />}
-    {prefs.right_open && <ReviewPanel rev={rev} show={right} setShow={setRight} jump={(path, at) => { openDiff(path, null); jumpTo(path, at) }} />}
+    <ReviewPanel rev={rev} expanded={prefs.right_open} setExpanded={right_open => save({ right_open })} show={right} setShow={setRight} jump={(path, at) => { openDiff(path, null); jumpTo(path, at) }} />
     {dialog === 'quick' && <QuickOpen id={id} changed={rev.files} close={() => setDialog(null)} open={(path, full) => full ? openFile(path) : openDiff(path, null)} />}
     {dialog === 'palette' && <Palette commands={commands} close={() => setDialog(null)} />}
     {dialog === 'help' && <Help close={() => setDialog(null)} navigation={!!navigation?.enabled} />}

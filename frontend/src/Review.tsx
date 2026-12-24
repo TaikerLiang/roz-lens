@@ -165,13 +165,15 @@ export const Composer = ({ rev, target, writing, onCreated, onClose }: { rev: Re
     <DraftEditor rev={rev} writing={writing} onCreated={onCreated} onClose={onClose} /></article>
 )
 
-export function ReviewPanel({ rev, show, setShow, jump }: { rev: Revision; show: 'discussions' | 'drafts' | 'ai'; setShow: (s: 'discussions' | 'drafts' | 'ai') => void; jump: (path: string, at: At) => void }) {
+/** Collapsed, it is a narrow strip with the button that opens it. What is inside stays, so a reply or an edit in progress is not lost. */
+export function ReviewPanel({ rev, expanded, setExpanded, show, setShow, jump }: { rev: Revision; expanded: boolean; setExpanded: (on: boolean) => void; show: 'discussions' | 'drafts' | 'ai'; setShow: (s: 'discussions' | 'drafts' | 'ai') => void; jump: (path: string, at: At) => void }) {
   const threads = useThreads(rev), drafts = useDrafts(rev), [writing, setWriting] = useState<Writing | null>(null), [, created] = useState(0), [hide, setHide] = useState(false)
   const all = threads.data?.threads ?? [], open = all.filter(t => t.resolvable && !t.resolved).length
   const mine = (drafts.data ?? []).filter(d => d.revision_id === rev.id && d.id !== writing?.id), older = (drafts.data ?? []).filter(d => d.revision_id !== rev.id)
   return <aside className="side" aria-label="Review">
-    <div className="switch" role="tablist"><button role="tab" aria-selected={show === 'discussions'} onClick={() => setShow('discussions')}>Discussions{threads.data && ` (${open} open)`}</button><button role="tab" aria-selected={show === 'drafts'} onClick={() => setShow('drafts')}>My drafts{drafts.data && ` (${drafts.data.length})`}</button><button role="tab" aria-selected={show === 'ai'} onClick={() => setShow('ai')}>AI</button></div>
-    {show === 'ai' ? <AiReview key={rev.id} rev={rev} jump={jump} /> : show === 'discussions' ? <div className="scroll list">
+    <div className="panel-head"><button className="quiet" aria-expanded={expanded} aria-label={expanded ? 'Collapse the review panel' : 'Expand the review panel'} title={expanded ? 'Collapse the review panel' : 'Expand the review panel'} onClick={() => setExpanded(!expanded)}>{expanded ? '»' : '«'}</button>
+      <div className="switch" role="tablist" hidden={!expanded}><button role="tab" aria-selected={show === 'discussions'} onClick={() => setShow('discussions')}>Discussions{threads.data && ` (${open} open)`}</button><button role="tab" aria-selected={show === 'drafts'} onClick={() => setShow('drafts')}>My drafts{drafts.data && ` (${drafts.data.length})`}</button><button role="tab" aria-selected={show === 'ai'} onClick={() => setShow('ai')}>AI</button></div></div>
+    <div className="panel-body" hidden={!expanded}>{show === 'ai' ? <AiReview key={rev.id} rev={rev} jump={jump} /> : show === 'discussions' ? <div className="scroll list">
       <div className="listbar"><label className="check"><input type="checkbox" checked={hide} onChange={e => setHide(e.target.checked)} /> Hide resolved</label><button onClick={() => threads.refetch()} disabled={threads.isFetching}>Refresh</button></div>
       {threads.error && <Failure error={threads.error} retry={() => threads.refetch()} />}{threads.isPending && <Busy>Loading discussions…</Busy>}
       {threads.isSuccess && !all.length && <p className="hint">No discussions yet.</p>}
@@ -186,6 +188,6 @@ export function ReviewPanel({ rev, show, setShow, jump }: { rev: Revision; show:
       {writing ? <article className="card draft" aria-label="New general draft"><header><b>New general draft</b></header><DraftEditor rev={rev} writing={writing} onCreated={() => created(n => n + 1)} onClose={() => setWriting(null)} /></article> : <button onClick={() => setWriting(write())}>Write a general draft</button>}
       {mine.map(d => d.path === null ? <DraftCard key={d.id} draft={d} rev={rev} inPanel /> : <div key={d.id}><button className="where mono" title={d.path} onClick={() => jump(d.path!, { side: d.end_side, line: d.end_line })}>{d.path.split('/').pop()}:{d.end_line}</button><div className="card draft"><div className="brief"><Markdown text={d.body} /></div><Unknown draft={d} /><div className="buttons"><SendDraft id={d.id} rev={rev} /></div></div></div>)}
       {!!older.length && <><h2>Written on other versions</h2><p className="hint">These stay with the version they were written on, because the code may have moved since.</p>{older.map(d => <div key={d.id}><p className="where hint">{d.version ? `Version ${d.version}` : short(d.head_sha)}</p><DraftCard draft={d} rev={rev} inPanel /></div>)}</>}
-    </div>}
+    </div>}</div>
   </aside>
 }

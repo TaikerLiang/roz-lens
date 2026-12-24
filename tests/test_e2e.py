@@ -214,6 +214,32 @@ def test_the_tab_names_the_merge_request_and_the_app(app, visit):
     assert page.title() == "Roz Lens"
 
 
+def test_review_panel_collapses_and_keeps_what_is_written(app, visit):
+    page = visit(app)
+    open_mr(page)
+    open_file(page, "reconcile.py")
+    panel, code = page.get_by_role("complementary", name="Review"), page.locator("main.centre")
+    panel.get_by_role("button", name="Reply").first.click()
+    panel.get_by_role("textbox").first.fill("half a reply")
+    before, editor = code.bounding_box()["width"], page.locator("main.centre .monaco-editor").first
+    narrow = editor.bounding_box()["width"]
+    panel.get_by_role("button", name="Collapse the review panel").click()
+    panel.get_by_role("button", name="Expand the review panel").wait_for()
+    assert code.bounding_box()["width"] > before + 300 and not panel.get_by_role("tab").count()
+    page.wait_for_timeout(300)
+    assert editor.bounding_box()["width"] > narrow + 100  # the code uses the room, on each side of the comparison
+    page.reload()  # the choice is remembered
+    panel.get_by_role("button", name="Expand the review panel").wait_for()
+    panel.get_by_role("button", name="Expand the review panel").click()
+    panel.get_by_role("button", name="Reply").first.click()
+    panel.get_by_role("textbox").first.fill("half a reply")
+    panel.get_by_role("button", name="Collapse the review panel").click()
+    panel.get_by_role("button", name="Expand the review panel").wait_for()
+    page.keyboard.press("Enter")  # the button keeps the focus
+    panel.get_by_role("button", name="Collapse the review panel").wait_for()
+    assert panel.get_by_role("textbox").first.input_value() == "half a reply"
+
+
 def test_typing_without_a_pause_is_saved(app, visit):
     page = visit(app)
     open_mr(page)
