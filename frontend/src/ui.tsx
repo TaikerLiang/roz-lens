@@ -23,3 +23,6 @@ export function moveFocus(e: React.KeyboardEvent<HTMLElement>) {
   const all = [...e.currentTarget.querySelectorAll<HTMLElement>('[data-row]')], i = all.indexOf(document.activeElement as HTMLElement)
   if (all.length) { e.preventDefault(); all[Math.max(0, Math.min(all.length - 1, i + step))].focus() }
 }
+
+/** The product's icon and name. `large` is for the screens before the app can be used. */
+export const Brand = ({ large }: { large?: boolean }) => <div className={large ? 'brand large' : 'brand'}><img src="/roz-lens-icon.svg" alt="" /><strong>Roz Lens</strong></div>

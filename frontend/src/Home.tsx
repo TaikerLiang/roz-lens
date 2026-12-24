@@ -1,7 +1,7 @@
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import { api, get, type MrItem, type Status } from './api'
-import { Busy, Failure, moveFocus, when } from './ui'
+import { Brand, Busy, Failure, moveFocus, when } from './ui'
 
 type Repo = { id: number; project: string }
 export function Home({ status }: { status: Status }) {
@@ -13,7 +13,7 @@ export function Home({ status }: { status: Status }) {
   const remove = useMutation({ mutationFn: (id: number) => api('DELETE', `/repositories/${id}`), onSuccess: () => { setPicked(null); repos.refetch() } })
   const current = repos.data?.find(r => r.id === picked) ?? repos.data?.[0]
   return <div className="home">
-    <header className="bar"><strong className="brand">Review Workbench</strong>{status.demo && <span className="tag">Demo data</span>}<span className="grow" /><span className="hint">{status.url}</span><a href="#/settings">Settings</a></header>
+    <header className="bar"><Brand />{status.demo && <span className="tag">Demo data</span>}<span className="grow" /><span className="hint">{status.url}</span><a href="#/settings">Settings</a></header>
     <main>
       <form className="opener" onSubmit={e => { e.preventDefault(); open.mutate({ url }) }}>
         <label htmlFor="mr-url">Open a merge request</label>

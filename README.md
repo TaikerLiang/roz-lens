@@ -1,4 +1,6 @@
-# Review Workbench (roz-lens)
+![Roz Lens. AI Code Review Workbench. Look closer. Review better.](images/roz-lens-banner.png)
+
+# Roz Lens
 A personal code review workbench for self-hosted GitLab. It runs on your computer only and, reads from GitLab. With an `api` token it can also send your comments and replies, resolve discussions, and edit or delete your own comments, each only when you press the button for it. Drafts stay on this machine until you send them.
 
 ## Set up

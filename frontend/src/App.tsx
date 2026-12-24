@@ -3,7 +3,7 @@ import { useEffect } from 'react'
 import { api, ApiError, get, session, type Preferences, type Status } from './api'
 import { Home } from './Home'
 import { Setup } from './Setup'
-import { Busy, Failure, useHash } from './ui'
+import { Brand, Busy, Failure, useHash } from './ui'
 import { Workbench } from './Workbench'
 
 export function App() {
@@ -21,14 +21,14 @@ export function App() {
     })
   }, [client, refetch])
   if (auth.data) return <Main />
-  return auth.error ? <main className="gate"><Failure error={auth.error} retry={() => refetch()} /></main> : null
+  return auth.error ? <main className="gate"><Brand large /><Failure error={auth.error} retry={() => refetch()} /></main> : null
 }
 
 /** Starts a session for this page, or finds the one it has. */
 async function signIn() {
   let s = await get<{ csrf: string | null }>('/session')
   if (!s.csrf) { await api('POST', '/session'); s = await get('/session') }
-  if (!s.csrf) throw new ApiError(0, 'cookies', 'Review Workbench needs a cookie to work. Allow cookies for 127.0.0.1, then try again.')
+  if (!s.csrf) throw new ApiError(0, 'cookies', 'Roz Lens needs a cookie to work. Allow cookies for 127.0.0.1, then try again.')
   session.set(s.csrf)
   return s
 }

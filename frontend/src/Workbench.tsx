@@ -32,7 +32,7 @@ function Loaded({ id, prefs, save, demo, rev }: Props & { rev: Revision }) {
   const inCommit = useQuery({ queryKey: ['commit-files', id, commit], queryFn: () => get<ChangedFile[]>(`/revisions/${id}/commit-files` + query({ commit })), enabled: !!commit })
   const earlier = rev.revisions.filter(r => r.id < id && r.head_sha !== rev.head_sha)
   const files = commit ? inCommit.data : rev.files, tab = tabs[active] as Tab | undefined, viewed = new Set(rev.viewed), newest = rev.revisions.find(r => r.id === rev.latest)
-  useEffect(() => { document.title = `!${rev.mr.iid} ${rev.mr.title}` }, [rev])
+  useEffect(() => { document.title = `!${rev.mr.iid} ${rev.mr.title} · Roz Lens`; return () => { document.title = 'Roz Lens' } }, [rev])
 
   const timer = useRef(0)
   useEffect(() => { clearTimeout(timer.current); timer.current = window.setTimeout(() => { client.setQueryData<Revision>(['revision', id], r => r && { ...r, tabs: { tabs, active } }); api('PUT', `/revisions/${id}/tabs`, { tabs, active }).catch(() => {}) }, 400) }, [id, tabs, active])
