@@ -1,6 +1,6 @@
 [project]
 name = "review-workbench"
-version = "0.1.0"
+version = "0.2.0"
 description = "Personal, localhost-only code review workbench for self-hosted GitLab"
 requires-python = ">=3.12"
 dependencies = ["fastapi==0.165.0", "keyring==25.7.0", "uvicorn==0.55.0"]
