@@ -4,11 +4,9 @@ import { api, get, type Revision } from './api'
 import { Markdown } from './Markdown'
 import { Busy, Failure, when } from './ui'
 
-interface Model { name: string; address: string; model: string; key: boolean; default: boolean; allow_http: boolean }
+interface Model { name: string; address: string; model: string; key: boolean; default: boolean }
 interface Tested { reply: string; model: string | null; ms: number }
-const blank = { name: '', address: '', model: '', key: '', remember: true, known: false, allow_http: false }
-/** Plain http to anything but this computer: the key and the code are readable on the network. */
-const unencrypted = (address: string) => /^\s*http:\/\/(?!(127\.0\.0\.1|\[::1\])([:/]|\s*$))/i.test(address)
+const blank = { name: '', address: '', model: '', key: '', remember: true, known: false }
 
 /** The models that can be asked, each an OpenAI-compatible address with its own key. */
 export function AiModels() {
@@ -17,7 +15,7 @@ export function AiModels() {
   const run = async (what: string, f: () => Promise<unknown>) => { setBusy(what); setError(null); try { await f(); await client.invalidateQueries({ queryKey: ['ai-models'] }) } catch (e) { setError(e) } finally { setBusy('') } }
   const submit = (e: FormEvent) => {
     e.preventDefault(); const f = form!
-    run('save', async () => { await api('PUT', `/ai/models/${encodeURIComponent(f.name.trim())}`, { address: f.address.trim(), model: f.model.trim(), key: f.key.trim(), remember: f.remember, allow_http: f.allow_http && unencrypted(f.address) }); setTested(t => ({ ...t, [f.name.trim()]: undefined! })); setForm(null) })
+    run('save', async () => { await api('PUT', `/ai/models/${encodeURIComponent(f.name.trim())}`, { address: f.address.trim(), model: f.model.trim(), key: f.key.trim(), remember: f.remember }); setTested(t => ({ ...t, [f.name.trim()]: undefined! })); setForm(null) })
   }
   const test = async (name: string) => {
     setBusy('test' + name); setTested(t => ({ ...t, [name]: undefined! }))
@@ -28,9 +26,9 @@ export function AiModels() {
   return <section className="models" aria-label="AI models">
     <p className="hint">Each model is reached through an OpenAI-compatible address with its own API key. Whatever you later ask a model to review is sent to that address, so add only services you are allowed to use. Testing sends one fixed sentence and no code.</p>
     <ul>{list.data.models.map(m => { const t = tested[m.name]; return <li key={m.name}>
-      <div className="inline"><b>{m.name}</b>{m.default && <span className="tag">Default</span>}{unencrypted(m.address) && <span className="tag">Unencrypted http</span>}<span className="grow" /><span className="hint">{m.key ? 'Key saved' : 'No key'}</span></div>
+      <div className="inline"><b>{m.name}</b>{m.default && <span className="tag">Default</span>}<span className="grow" /><span className="hint">{m.key ? 'Key saved' : 'No key'}</span></div>
       <div className="hint mono">{m.model} at {m.address}</div>
-      <div className="buttons"><button disabled={!!busy || !m.key} onClick={() => test(m.name)}>{busy === 'test' + m.name ? 'Asking…' : 'Test'}</button><button disabled={!!busy} onClick={() => { setError(null); setForm({ ...blank, name: m.name, address: m.address, model: m.model, known: true, allow_http: m.allow_http, remember: list.data.can_remember }) }}>Edit</button>
+      <div className="buttons"><button disabled={!!busy || !m.key} onClick={() => test(m.name)}>{busy === 'test' + m.name ? 'Asking…' : 'Test'}</button><button disabled={!!busy} onClick={() => { setError(null); setForm({ ...blank, name: m.name, address: m.address, model: m.model, known: true, remember: list.data.can_remember }) }}>Edit</button>
         {!m.default && <button disabled={!!busy} onClick={() => run('default', () => api('PUT', '/ai/default', { name: m.name }))}>Make default</button>}
         <button disabled={!!busy} onClick={() => { if (confirm(`Remove ${m.name} and its key?`)) run('remove', () => api('DELETE', `/ai/models/${encodeURIComponent(m.name)}`)) }}>Remove</button></div>
       {t && ('error' in t ? <Failure error={t.error} /> : <p className="hint" role="status">It answered in {(t.ms / 1000).toFixed(1)} s{t.model ? ` as ${t.model}` : ''}: “{t.reply}”</p>)}
@@ -40,8 +38,7 @@ export function AiModels() {
       <label htmlFor="ai-name">Name</label>
       <input id="ai-name" value={form.name} disabled={form.known} onChange={e => set({ name: e.target.value })} required maxLength={40} pattern="[A-Za-z0-9][A-Za-z0-9 ._\-]*" placeholder="Your own name for it, such as Fast" />
       <label htmlFor="ai-address">Address</label>
-      <input id="ai-address" value={form.address} onChange={e => set({ address: e.target.value, allow_http: false })} required placeholder="https://host/v1" spellCheck={false} />
-      {unencrypted(form.address) && <label className="check"><input type="checkbox" checked={form.allow_http} onChange={e => set({ allow_http: e.target.checked })} /> Allow plain http for this address. The API key and the code sent for review can be read by anyone on the network between this computer and the service.</label>}
+      <input id="ai-address" value={form.address} onChange={e => set({ address: e.target.value })} required placeholder="https://host/v1" spellCheck={false} />
       <label htmlFor="ai-model">Model</label>
       <input id="ai-model" value={form.model} onChange={e => set({ model: e.target.value })} required maxLength={200} placeholder="The model's name at that service" spellCheck={false} />
       <label htmlFor="ai-key">API key</label>
@@ -96,7 +93,7 @@ export function AiReview({ rev, jump }: { rev: Revision; jump: (path: string, at
     {!model ? <p className="hint">Add a model and its key in <a href="#/settings/ai">Settings</a> first.</p> : <>
       <div className="listbar">{usable.length > 1 && <select aria-label="Model" value={model.name} onChange={e => setChosen(e.target.value)}>{usable.map(m => <option key={m.name}>{m.name}</option>)}</select>}
         <button className={all.length ? '' : 'primary'} onClick={ask} disabled={active}>{all.length ? 'Review again' : 'Review this version'}</button></div>
-      <p className="hint">Sends the changed lines of this version to <b>{model.model}</b> at {model.address}{unencrypted(model.address) && <b>, over unencrypted http</b>}. Nothing is posted to GitLab.</p></>}
+      <p className="hint">Sends the changed lines of this version to <b>{model.model}</b> at {model.address}. Nothing is posted to GitLab.</p></>}
     {!!error && <Failure error={error} />}
     {all.length > 1 && <label className="runs">Review <select aria-label="Which review" value={shown ?? ''} onChange={e => setPicked(+e.target.value)}>
       {all.map((x, i) => <option key={x.id} value={x.id}>{i === 0 ? 'Latest' : `#${all.length - i}`} · {LABEL[x.status]} · {x.name} · {when(x.created_at)}</option>)}</select></label>}
