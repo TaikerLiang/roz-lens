@@ -1,17 +1,24 @@
 # Changelog
 
-Notable changes to Review Workbench, newest first. Numbers such as #11 are pull requests or issues; AD-n are entries in [DECISIONS.md](DECISIONS.md).
+Notable changes to Roz Lens (called Review Workbench in 0.1.0), newest first. Numbers such as #11 are pull requests or issues; AD-n are entries in [DECISIONS.md](DECISIONS.md).
 
-## Unreleased
+## 0.2.0 (unreleased)
+
+Changes up to and including #19.
 
 ### Added
-- The Roz Lens name, icon, favicon and README banner. The browser tab shows the merge request and the name, and returns to the name when you leave the merge request (#17, AD-25).
-- A button on the review panel collapses it to a narrow strip, which leaves more room for the code. The choice is remembered, and text being written in the panel is kept.
-- `make setup` installs and builds, `make run` starts the app. `./workbench` still works (issue #14).
+- `make setup` installs and builds, `make run` starts the app. `./workbench` still works (#15, issue #14).
+- A button on the review panel collapses it to a narrow strip, which leaves more room for the code. The choice is remembered (#19).
+- The Roz Lens name, icon, favicon and README banner (#18, issue #17, AD-25). The browser tab shows the merge request and the name.
 
 ### Changed
-- A model address may be `http://` without ticking anything, and is no longer marked or warned about (issue #13, AD-24).
-- The access code at start is gone: open the address and the app is ready. Anyone else who can log in to the same computer can now open it too, so do not run it on a shared computer (issue #14, AD-23).
+- **The access code at start is gone:** open the address and the app is ready. Anyone else who can log in to the same computer can now open it too, so do not run it on a shared computer (#15, issue #14, AD-23).
+- A model address may be `http://` without ticking anything, and is no longer marked or warned about (#16, issue #13, AD-24; replaces AD-22).
+- After a restart, an open page reconnects by itself and saves unsaved text (#15).
+
+### Fixed
+- Hiding the review panel threw away an edit of an existing comment that was in progress (#19).
+- The browser tab kept the title of a merge request after you left it (#18).
 
 ## 0.1.0 (2026-12-23)
 
