@@ -2,7 +2,7 @@
 
 Notable changes to Roz Lens (called Review Workbench in 0.1.0), newest first. Numbers such as #11 are pull requests or issues; AD-n are entries in [DECISIONS.md](DECISIONS.md).
 
-## 0.2.0 (unreleased)
+## 0.2.0 (2026-12-25)
 
 Changes up to and including #19.
 
