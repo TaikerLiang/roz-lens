@@ -5,6 +5,7 @@ Notable changes to Review Workbench, newest first. Numbers such as #11 are pull 
 ## Unreleased
 
 ### Added
+- The Roz Lens name, icon, favicon and README banner. The browser tab shows the merge request and the name, and returns to the name when you leave the merge request (#17, AD-25).
 - `make setup` installs and builds, `make run` starts the app. `./workbench` still works (issue #14).
 
 ### Changed

@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="640" viewBox="0 0 1280 640"><defs><radialGradient id="bg" cx="38%" cy="45%" r="85%"><stop stop-color="#1C3843"/><stop offset="1" stop-color="#122630"/></radialGradient><radialGradient id="glow"><stop stop-color="#F5C86B" stop-opacity=".29"/><stop offset="1" stop-color="#F5C86B" stop-opacity="0"/></radialGradient><linearGradient id="glass" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#DCE8E2"/><stop offset="1" stop-color="#A9C4BC"/></linearGradient><g id="owl">    <!-- ear tufts -->
+    <path d="M292 208l30 46 30-22z" fill="#5C4433"/>
+    <path d="M468 208l-30 46-30-22z" fill="#5C4433"/>
+    <!-- body -->
+    <ellipse cx="380" cy="330" rx="118" ry="126" fill="#7A5C42"/>
+    <!-- wings -->
+    <path d="M268 300q-26 60 18 104 20-56 12-110z" fill="#5C4433"/>
+    <path d="M492 300q26 60-18 104-20-56-12-110z" fill="#5C4433"/>
+    <!-- belly feathers -->
+    <ellipse cx="380" cy="368" rx="72" ry="76" fill="#A98762"/>
+    <path d="M352 344l14 18 14-18 14 18 14-18" stroke="#8A6A4F" stroke-width="4" fill="none" stroke-linecap="round"/>
+    <path d="M344 380l14 18 14-18 14 18 14-18 14 18" stroke="#8A6A4F" stroke-width="4" fill="none" stroke-linecap="round"/>
+
+    <!-- cat-eye glasses, red frames, unimpressed half-lidded eyes -->
+    <g>
+      <path d="M282 262l24-14" stroke="#C4453A" stroke-width="6" stroke-linecap="round"/>
+      <path d="M478 262l-24-14" stroke="#C4453A" stroke-width="6" stroke-linecap="round"/>
+      <ellipse cx="336" cy="278" rx="42" ry="34" fill="#DCE8E2" stroke="#C4453A" stroke-width="7"/>
+      <ellipse cx="424" cy="278" rx="42" ry="34" fill="#DCE8E2" stroke="#C4453A" stroke-width="7"/>
+      <rect x="372" y="272" width="16" height="7" rx="3" fill="#C4453A"/>
+      <!-- half-lidded stare -->
+      <circle cx="336" cy="290" r="9" fill="#2A2018"/>
+      <circle cx="424" cy="290" r="9" fill="#2A2018"/>
+      <path d="M294 283a42 32 0 0 1 84 0z" fill="#7A5C42"/>
+      <path d="M382 283a42 32 0 0 1 84 0z" fill="#7A5C42"/>
+      <line x1="300" y1="283" x2="372" y2="283" stroke="#5C4433" stroke-width="3"/>
+      <line x1="388" y1="283" x2="460" y2="283" stroke="#5C4433" stroke-width="3"/>
+      <!-- glasses chain -->
+      <path d="M296 290q-30 30-16 58" stroke="#F5C86B" stroke-width="3.5" fill="none" stroke-dasharray="1 7" stroke-linecap="round"/>
+      <path d="M464 290q30 30 16 58" stroke="#F5C86B" stroke-width="3.5" fill="none" stroke-dasharray="1 7" stroke-linecap="round"/>
+    </g>
+    <!-- beak -->
+    <path d="M368 306l12 20 12-20z" fill="#E5A13C"/>
+</g><g id="lens"><path d="M31 31L68 68" stroke="#0C1B22" stroke-width="23" stroke-linecap="round"/><path d="M31 31L68 68" stroke="#5C4433" stroke-width="17" stroke-linecap="round"/><path d="M35 35L61 61" stroke="#A98762" stroke-width="4" stroke-linecap="round"/><circle r="48" fill="#E5A13C" stroke="#0C1B22" stroke-width="4"/><circle r="39" fill="url(#glass)"/><path d="M-26 -16h11m-5.5-5.5v11M-6 -16h27M-26 1h11M-6 1h20M-26 18h11m-5.5-5.5v11M-6 18h29" stroke-linecap="round" stroke-width="4" fill="none" stroke="#2F5560"/><path d="M-26 -16h11m-5.5-5.5v11M-26 18h11m-5.5-5.5v11" stroke="#478B70" stroke-linecap="round" stroke-width="4"/><path d="M-26 1h11" stroke="#C4453A" stroke-width="4" stroke-linecap="round"/></g></defs><rect width="1280" height="640" fill="url(#bg)"/><rect y="520" width="1280" height="120" fill="#0F2129"/><g transform="translate(90 118)"><rect width="500" height="302" rx="16" fill="#0C1B22" stroke="#2F5560" stroke-width="3"/><rect width="500" height="42" rx="14" fill="#24454F"/><rect y="29" width="500" height="13" fill="#24454F"/><g fill="#A9C4BC" opacity=".7"><circle cx="22" cy="21" r="5"/><circle cx="42" cy="21" r="5"/><circle cx="62" cy="21" r="5"/></g><g font-family="ui-monospace, Menlo, monospace" font-size="15" fill="#A9C4BC"><text x="88" y="26">review.diff</text><text x="20" y="79">@@ -42,3 +42,4 @@</text></g><g fill="none" stroke="#2F5560" stroke-width="6" stroke-linecap="round"><path d="M40 111h100m15 0h85M40 141h165M40 230h130m15 0h65M40 260h90"/></g><rect x="12" y="154" width="476" height="27" rx="4" fill="#C4453A" opacity=".18"/><rect x="12" y="186" width="476" height="28" rx="4" fill="#478B70" opacity=".24"/><g font-family="Menlo, monospace" font-size="20" font-weight="700"><text x="25" y="174" fill="#C4453A">−</text><text x="25" y="207" fill="#73C4A0">+</text></g><g stroke-width="6" stroke-linecap="round"><path d="M49 167h147m14 0h100" stroke="#C4453A" opacity=".68"/><path d="M49 200h100m14 0h117" stroke="#73C4A0" opacity=".7"/></g></g><ellipse cx="380" cy="352" rx="300" ry="253" fill="url(#glow)"/><path d="M366 0V77" stroke="#0C1B22" stroke-width="4"/><path d="M334 77h64l14 30h-92z" fill="#2F5560"/><ellipse cx="366" cy="112" rx="30" ry="8" fill="#F5C86B" opacity=".85"/><use href="#owl" transform="translate(331 351) scale(1.12) translate(-380 -332)"/><rect x="103" y="437" width="522" height="83" fill="#24454F"/><rect x="90" y="426" width="548" height="21" rx="6" fill="#2F5560"/><rect x="103" y="480" width="522" height="8" fill="#1B3540"/><g transform="translate(448 418) rotate(-6)"><rect x="-65" y="-49" width="150" height="54" rx="4" fill="#F2E9D8"/><path d="M-49 -34h94M-49 -20h64M-49 -6h83" stroke="#B9AE97" stroke-width="4" stroke-linecap="round"/></g><use href="#lens" transform="translate(472 371) scale(1.04)"/><g font-family="ui-monospace,'SF Mono',Menlo,monospace"><text x="684" y="239" font-size="19" letter-spacing="3" fill="#F5C86B">AI CODE REVIEW WORKBENCH</text><text x="677" y="332" font-size="94" font-weight="700" fill="#F2E9D8">roz-lens</text><rect x="684" y="363" width="76" height="6" rx="3" fill="#C4453A"/><text x="684" y="418" font-size="25" fill="#A9C4BC">Look closer. Review better.</text></g></svg>

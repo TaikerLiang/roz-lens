@@ -112,7 +112,7 @@ def create_app(service: Service, port: int, static: Path | None = None) -> FastA
         why = access.problem(req)
         size = req.headers.get("content-length", "0")
         if why:
-            r = error(401 if why == "session" else 403, why, "Review Workbench was restarted. Try again." if why == "session" else "Request refused.")
+            r = error(401 if why == "session" else 403, why, "Roz Lens was restarted. Try again." if why == "session" else "Request refused.")
         elif not size.isdigit() or int(size) > 1 << 20 or "transfer-encoding" in req.headers:
             r = error(413, "too_large", "That request is too large.")
         else:
@@ -142,7 +142,7 @@ def create_app(service: Service, port: int, static: Path | None = None) -> FastA
 
     @app.exception_handler(Exception)
     async def unexpected(_, e):
-        return error(500, "internal", "Something went wrong in Review Workbench.")
+        return error(500, "internal", "Something went wrong in Roz Lens.")
 
     # --- session ---
     @app.get("/api/session")

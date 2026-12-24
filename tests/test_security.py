@@ -56,10 +56,25 @@ def test_limits_and_headers(app, api):
         assert api.get(path).status_code == 404
 
 
+def test_brand_assets_are_served_locally(app):
+    if not (ROOT / "frontend/dist/index.html").exists():
+        pytest.skip("the interface is not built")
+    page = httpx.get(app.url + "/").text
+    assert "<title>Roz Lens</title>" in page
+    for name, kind in (("favicon.ico", "icon"), ("roz-lens-favicon.svg", "image/svg+xml"), ("roz-lens-icon.svg", "image/svg+xml")):
+        r = httpx.get(f"{app.url}/{name}")
+        assert r.status_code == 200 and kind in r.headers["content-type"] and r.content == (ROOT / "frontend/public" / name).read_bytes(), name
+        assert name.endswith(".ico") or not re.search(r"<script|<image|<foreignObject|\bon\w+=|href=\"[^#]|url\([^#]", r.text), name  # draws only with what is in the file
+    ico = (ROOT / "frontend/public/favicon.ico").read_bytes()
+    assert [ico[6 + 16 * i] for i in range(ico[4])] == [16, 32, 48]
+    for name in re.findall(r"!\[[^]]*\]\(([^)]+)\)", (ROOT / "README.md").read_text()):
+        assert (ROOT / name).is_file(), name
+
+
 def test_errors_reveal_nothing(app, api, monkeypatch):
     monkeypatch.setattr(app.service, "recent", lambda: 1 / 0)
     r = api.get("/api/recent")
-    assert r.status_code == 500 and r.json() == {"error": "internal", "message": "Something went wrong in Review Workbench."}
+    assert r.status_code == 500 and r.json() == {"error": "internal", "message": "Something went wrong in Roz Lens."}
 
 
 def test_token_never_leaves_memory(app, api, rev, tmp_path, capfd):

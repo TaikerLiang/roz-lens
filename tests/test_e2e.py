@@ -203,6 +203,17 @@ def test_restart_while_writing_loses_nothing(app, visit):
     assert drafts(app) == [(9, "Written while the server restarted")]
 
 
+def test_the_tab_names_the_merge_request_and_the_app(app, visit):
+    page = visit(app)
+    assert page.title() == "Roz Lens" and page.locator(".brand img").evaluate("i => i.complete && i.naturalWidth > 0")
+    open_mr(page)
+    page.wait_for_function("document.title.startsWith('!42 ') && document.title.endsWith(' · Roz Lens')")
+    assert not page.locator(".brand").count()  # no logo in the review workspace
+    page.goto(app.url + "/#/")
+    page.get_by_label("Open a merge request").wait_for()
+    assert page.title() == "Roz Lens"
+
+
 def test_typing_without_a_pause_is_saved(app, visit):
     page = visit(app)
     open_mr(page)

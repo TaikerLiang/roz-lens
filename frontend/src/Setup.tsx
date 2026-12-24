@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from 'react'
 import { AiModels } from './Ai'
 import { api, type Status } from './api'
-import { Failure } from './ui'
+import { Brand, Failure } from './ui'
 
 /** The GitLab connection. `first` is the first run, before anything else can be used. */
 function GitLab({ status, first, saved }: { status: Status; first: boolean; saved: () => void }) {
@@ -20,7 +20,7 @@ function GitLab({ status, first, saved }: { status: Status; first: boolean; save
     <p className="hint">It needs the <code>read_api</code> scope. To comment, reply and resolve from here it needs <code>api</code> instead. Nothing is sent to GitLab until you press a button for it.</p>
     {status.can_remember
       ? <label className="check"><input type="checkbox" checked={remember} onChange={e => setRemember(e.target.checked)} /> Remember it in this computer’s secure credential store</label>
-      : <p className="hint">No secure credential store is available, so you will enter the token each time Review Workbench starts.</p>}
+      : <p className="hint">No secure credential store is available, so you will enter the token each time Roz Lens starts.</p>}
     {!!error && <Failure error={error} />}
     <div className="buttons"><button className="primary" disabled={busy}>{busy ? 'Checking…' : first ? 'Connect' : 'Save'}</button>
       {status.token && <button type="button" disabled={busy} onClick={() => run(() => api('DELETE', '/token'), '')}>Forget token</button>}{done && <span className="hint" role="status">{done}</span>}</div>
@@ -28,9 +28,10 @@ function GitLab({ status, first, saved }: { status: Status; first: boolean; save
 }
 
 export function Setup({ status, hash, changed }: { status: Status; hash: string; changed: () => void }) {
-  if (!status.demo && !(status.url && status.token)) return <main className="gate"><h1>Connect to GitLab</h1><GitLab status={status} first saved={changed} /></main>
+  if (!status.demo && !(status.url && status.token)) return <main className="gate"><Brand large /><h1>Connect to GitLab</h1><GitLab status={status} first saved={changed} /></main>
   const ai = hash === '#/settings/ai'
   return <main className="gate settings">
+    <Brand />
     <a href="#/">← Back to merge requests</a>
     <h1>Settings</h1>
     <div className="tabs" role="tablist" aria-label="Settings"><a role="tab" aria-selected={!ai} href="#/settings">GitLab</a><a role="tab" aria-selected={ai} href="#/settings/ai">AI models</a></div>

@@ -37,7 +37,7 @@ export async function api<T = void>(method: string, path: string, body?: unknown
   let r: Response
   try {
     r = await fetch('/api' + path, { method, headers: { ...(body === undefined ? {} : { 'Content-Type': 'application/json' }), ...(csrf ? { 'X-CSRF-Token': csrf } : {}) }, body: body === undefined ? undefined : JSON.stringify(body) })
-  } catch { throw new ApiError(0, 'offline', 'Review Workbench is not running. Start it again in the terminal, then reload this page.') }
+  } catch { throw new ApiError(0, 'offline', 'Roz Lens is not running. Start it again in the terminal, then reload this page.') }
   if (r.status === 204) return undefined as T
   const data = await r.json()
   if (!r.ok) { if (data.error === 'session') onSignedOut(); throw new ApiError(r.status, data.error, data.message) }

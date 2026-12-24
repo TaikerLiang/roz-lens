@@ -46,7 +46,7 @@ export function AiModels() {
       {form.known && <p className="hint">If you change the address, enter the key again: a saved key is never sent to a new address.</p>}
       {list.data.can_remember
         ? <label className="check"><input type="checkbox" checked={form.remember} onChange={e => set({ remember: e.target.checked })} /> Remember the key in this computer’s secure credential store</label>
-        : <p className="hint">No secure credential store is available, so you will enter the key each time Review Workbench starts.</p>}
+        : <p className="hint">No secure credential store is available, so you will enter the key each time Roz Lens starts.</p>}
       <div className="buttons"><button className="primary" disabled={!!busy}>{busy === 'save' ? 'Saving…' : 'Save'}</button><button type="button" onClick={() => { setForm(null); setError(null) }}>Cancel</button></div>
     </form> : <div className="buttons"><button disabled={list.data.models.length >= 20} onClick={() => { setError(null); setForm({ ...blank, remember: list.data.can_remember }) }}>Add a model</button></div>}
     {!!error && <Failure error={error} />}
