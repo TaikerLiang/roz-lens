@@ -2,6 +2,14 @@
 
 Notable changes to Review Workbench, newest first. Numbers such as #11 are pull requests or issues; AD-n are entries in [DECISIONS.md](DECISIONS.md).
 
+## Unreleased
+
+### Added
+- `make setup` installs and builds, `make run` starts the app. `./workbench` still works (issue #14).
+
+### Changed
+- The access code at start is gone: open the address and the app is ready. Anyone else who can log in to the same computer can now open it too, so do not run it on a shared computer (issue #14, AD-23).
+
 ## 0.1.0 (2026-12-23)
 
 First version. Changes up to and including #11.

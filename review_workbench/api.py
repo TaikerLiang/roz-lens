@@ -19,7 +19,6 @@ from .service import AppError, Service
 CSP = ("default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; connect-src 'self'; "
        "worker-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
 HEADERS = {"Content-Security-Policy": CSP, "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer", "Cross-Origin-Opener-Policy": "same-origin", "Cache-Control": "no-store"}
-ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
 Path1 = Annotated[str, Query(min_length=1, max_length=4096)]
 ModelName = Annotated[str, FastPath(pattern=r"^[A-Za-z0-9][A-Za-z0-9 ._\-]{0,39}$")]
 Text = Annotated[str, Field(min_length=1, max_length=100_000, pattern=r"\S")]
@@ -68,27 +67,20 @@ class Preferences(BaseModel):
 
 
 class Access:
-    """A one-time code shown in the terminal starts a browser session. Being on localhost is not authentication."""
+    """Keeps other websites out: only a page served from this address gets a session. It does not keep out other people or programs on this
+    computer, who can open the page as well (AD-23)."""
 
-    def __init__(self, port, announce):
+    def __init__(self, port):
         self.host, self.origin, self.cookie = f"127.0.0.1:{port}", f"http://127.0.0.1:{port}", f"rw_session_{port}"
-        self.sessions, self.announce, self.failures = {}, announce, 0
         self.renew()
 
     def renew(self):
-        self.code, self.failures = "".join(secrets.choice(ALPHABET) for _ in range(8)), 0
-        self.announce(self.code)
+        """New for every start, so a page left open from before notices the restart."""
+        self.sid, self.csrf = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
 
-    def start(self, code):
-        if not hmac.compare_digest(self.code.encode(), code.strip().upper().replace("-", "").encode()):
-            self.failures += 1
-            if self.failures >= 5:
-                self.renew()
-            return None
-        sid = secrets.token_urlsafe(32)
-        self.sessions[sid] = secrets.token_urlsafe(32)
-        self.renew()
-        return sid
+    def session(self, req: Request):
+        """The CSRF token for a request that carries the session cookie, otherwise None."""
+        return self.csrf if hmac.compare_digest(self.sid.encode(), req.cookies.get(self.cookie, "").encode()) else None
 
     def problem(self, req: Request):
         h, mutation = req.headers, req.method not in ("GET", "HEAD")
@@ -99,7 +91,7 @@ class Access:
         if h.get("sec-fetch-site", "same-origin") not in ("same-origin", "none"):
             return "fetch_site"
         if req.url.path.startswith("/api/") and req.url.path != "/api/session":
-            csrf = self.sessions.get(req.cookies.get(self.cookie, ""))
+            csrf = self.session(req)
             if csrf is None:
                 return "session"
             if mutation and not hmac.compare_digest(csrf.encode(), h.get("x-csrf-token", "").encode()):
@@ -107,9 +99,9 @@ class Access:
         return None
 
 
-def create_app(service: Service, port: int, announce, static: Path | None = None) -> FastAPI:
+def create_app(service: Service, port: int, static: Path | None = None) -> FastAPI:
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
-    access, s = Access(port, announce), service
+    access, s = Access(port), service
     app.state.access = access
 
     def error(status, code, message):
@@ -120,7 +112,7 @@ def create_app(service: Service, port: int, announce, static: Path | None = None
         why = access.problem(req)
         size = req.headers.get("content-length", "0")
         if why:
-            r = error(401 if why == "session" else 403, why, "Your session has ended. Enter the code shown in the terminal." if why == "session" else "Request refused.")
+            r = error(401 if why == "session" else 403, why, "Review Workbench was restarted. Try again." if why == "session" else "Request refused.")
         elif not size.isdigit() or int(size) > 1 << 20 or "transfer-encoding" in req.headers:
             r = error(413, "too_large", "That request is too large.")
         else:
@@ -155,15 +147,13 @@ def create_app(service: Service, port: int, announce, static: Path | None = None
     # --- session ---
     @app.get("/api/session")
     def session(req: Request):
-        return {"csrf": access.sessions.get(req.cookies.get(access.cookie, ""))}
+        return {"csrf": access.session(req)}
 
     @app.post("/api/session")
-    def login(code: Annotated[str, Body(embed=True, max_length=40)]):
-        sid = access.start(code)
-        if not sid:
-            return error(403, "bad_code", "That code is not correct. Check the terminal for the current one.")
-        r = JSONResponse({"csrf": access.sessions[sid]})
-        r.set_cookie(access.cookie, sid, httponly=True, samesite="strict", path="/")
+    def start_session():
+        """The guard has already checked that the request comes from this app's own page."""
+        r = JSONResponse({"csrf": access.csrf})
+        r.set_cookie(access.cookie, access.sid, httponly=True, samesite="strict", path="/")
         return r
 
     # --- setup ---

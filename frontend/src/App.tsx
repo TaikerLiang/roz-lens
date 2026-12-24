@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { useEffect, useRef, useState, type FormEvent } from 'react'
-import { api, get, session, type Preferences, type Status } from './api'
+import { useEffect } from 'react'
+import { api, ApiError, get, session, type Preferences, type Status } from './api'
 import { Home } from './Home'
 import { Setup } from './Setup'
 import { Busy, Failure, useHash } from './ui'
@@ -8,33 +8,29 @@ import { Workbench } from './Workbench'
 
 export function App() {
   const client = useQueryClient()
-  const auth = useQuery({ queryKey: ['session'], queryFn: async () => { const s = await get<{ csrf: string | null }>('/session'); session.set(s.csrf); return s } })
-  useEffect(() => session.whenEnded(() => { session.set(null); client.setQueryData(['session'], { csrf: null }) }), [client])
-  const entered = useRef(false)
-  if (auth.data?.csrf) entered.current = true
-  if (auth.error && !entered.current) return <main className="gate"><Failure error={auth.error} retry={() => auth.refetch()} /></main>
-  if (!auth.data) return null
-  // After a restart of the server the page stays as it is, so nothing that was being written is lost.
-  return <>{entered.current && <Main />}{!auth.data.csrf && <SignIn again={entered.current} done={async () => { await auth.refetch(); client.invalidateQueries(); dispatchEvent(new Event('rw-signed-in')) }} />}</>
+  const auth = useQuery({ queryKey: ['session'], queryFn: signIn })
+  const { refetch } = auth
+  useEffect(() => {
+    let renewing = false
+    // The server was restarted. The page stays as it is, so nothing that was being written is lost: unsaved text is saved once the session is
+    // renewed. The refused request is not repeated, because the restarted server may hold other data, such as the demo's.
+    session.whenEnded(async () => {
+      if (renewing) return
+      renewing = true
+      try { if ((await refetch()).isSuccess) { client.invalidateQueries({ predicate: q => q.queryKey[0] !== 'session' }); dispatchEvent(new Event('rw-signed-in')) } } finally { renewing = false }
+    })
+  }, [client, refetch])
+  if (auth.data) return <Main />
+  return auth.error ? <main className="gate"><Failure error={auth.error} retry={() => refetch()} /></main> : null
 }
 
-function SignIn({ done, again }: { done: () => void; again: boolean }) {
-  const [code, setCode] = useState(''), [error, setError] = useState<unknown>(null)
-  const submit = async (e: FormEvent) => { e.preventDefault(); try { await api('POST', '/session', { code }); done() } catch (x) { setError(x) } }
-  const dialog = useRef<HTMLDialogElement>(null)
-  useEffect(() => { dialog.current?.showModal() }, [])
-  const body = <>
-    <h1>{again ? 'Sign in again' : 'Review Workbench'}</h1>
-    {again && <p>Review Workbench was restarted. Your page is still here, and unsaved text is saved once you continue.</p>}
-    <form onSubmit={submit}>
-      <label htmlFor="code">Access code</label>
-      <input id="code" className="code" value={code} onChange={e => setCode(e.target.value)} autoFocus autoComplete="off" spellCheck={false} placeholder="XXXX-XXXX" aria-describedby="code-help" />
-      <p id="code-help" className="hint">Copy it from the terminal where you started Review Workbench.</p>
-      {!!error && <Failure error={error} />}
-      <button className="primary" disabled={!code.trim()}>Continue</button>
-    </form>
-  </>
-  return again ? <dialog ref={dialog} className="signin" aria-label="Sign in again" onCancel={e => e.preventDefault()}><div className="gate">{body}</div></dialog> : <main className="gate">{body}</main>
+/** Starts a session for this page, or finds the one it has. */
+async function signIn() {
+  let s = await get<{ csrf: string | null }>('/session')
+  if (!s.csrf) { await api('POST', '/session'); s = await get('/session') }
+  if (!s.csrf) throw new ApiError(0, 'cookies', 'Review Workbench needs a cookie to work. Allow cookies for 127.0.0.1, then try again.')
+  session.set(s.csrf)
+  return s
 }
 
 function Main() {

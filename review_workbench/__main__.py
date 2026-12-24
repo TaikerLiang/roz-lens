@@ -89,7 +89,7 @@ def serve(a, sock, demo, home):
         for language, problem in state["problems"].items() if state["enabled"] else ():
             print(f"  No {language} navigation. {problem}", flush=True)
     print(flush=True)
-    app = create_app(service, a.port, lambda code: print(f"  Access code: {code[:4]}-{code[4:]}  (works once)", flush=True), STATIC)
+    app = create_app(service, a.port, STATIC)
     uvicorn.Server(uvicorn.Config(app, log_level="warning", access_log=False, server_header=False, timeout_graceful_shutdown=2)).run(sockets=[sock])
 
 

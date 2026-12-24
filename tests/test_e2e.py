@@ -196,11 +196,8 @@ def test_restart_while_writing_loses_nothing(app, visit):
     open_file(page, "reconcile.py")
     number(page, "new", 9).click()
     page.get_by_label("Draft comment").wait_for()
-    app.app.state.access.sessions.clear()  # what a restart does to the browser's session
+    app.app.state.access.renew()  # what a restart does to the browser's session
     page.keyboard.type("Written while the server restarted")
-    page.get_by_role("heading", name="Sign in again").wait_for()
-    page.fill("#code", app.codes[-1])
-    page.get_by_role("button", name="Continue").click()
     page.get_by_text("Saved on this computer").wait_for()
     assert page.get_by_label("Draft comment").input_value() == "Written while the server restarted"
     assert drafts(app) == [(9, "Written while the server restarted")]

@@ -2,6 +2,11 @@
 A personal code review workbench for self-hosted GitLab. It runs on your computer only and, reads from GitLab. With an `api` token it can also send your comments and replies, resolve discussions, and edit or delete your own comments, each only when you press the button for it. Drafts stay on this machine until you send them.
 
 ## Set up
+```sh
+make setup
+```
+Run it again after getting new code. It does the following, which you can also do by hand if `make` is not installed.
+
 Needs Python 3.12+, Node 20.19+ or 22.12+, Git and OpenSSH. Packages come from whichever registries pip/uv and npm are configured to use, so a company mirror works without changes.
 
 ```sh
@@ -17,11 +22,13 @@ Use `requirements.lock` rather than `uv sync` with a mirror: `uv.lock` records t
 
 ## Run
 ```sh
-./workbench --demo                 # built-in synthetic data, contacts no server
-./workbench --demo-new-revision    # the same, after a colleague pushed a new commit to !42
-./workbench                        # your GitLab, with a read_api token
+make run                             # your GitLab, with a read_api token
+make run ARGS="--demo"               # built-in synthetic data, contacts no server
+make run ARGS="--demo-new-revision"  # the same, after a colleague pushed a new commit to !42
 ```
-Open the address it prints and enter the access code from the terminal. Data is kept in `~/.review-workbench` (change with `--home`).
+`make run` starts `./workbench`, which takes the same options directly: `./workbench --demo`.
+
+Open the address it prints. There is no password: anyone who can log in to this computer can open it too, so do not run it on a shared computer. Other websites and other computers cannot. Data is kept in `~/.review-workbench` (change with `--home`).
 
 ## Code navigation (optional, off by default)
 ```sh

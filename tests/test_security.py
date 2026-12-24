@@ -1,4 +1,4 @@
-"""The local API trusts nothing but a session started with the code from the terminal."""
+"""The local API answers only this app's own page: no other website, host name or origin."""
 import re
 from pathlib import Path
 
@@ -30,17 +30,20 @@ def test_every_route_needs_a_session(app):
         assert httpx.request(method, app.url + path, headers={"Origin": app.url}).status_code == 401, (method, path)
 
 
-def test_access_code(app):
-    first = app.codes[-1]
-    post = lambda code: httpx.post(app.url + "/api/session", json={"code": code}, headers={"Origin": app.url})  # noqa: E731
-    assert httpx.post(app.url + "/api/session", json={"code": first}).status_code == 403  # no Origin
-    r = post(f"{first[:4]}-{first[4:]}".lower())
-    assert r.status_code == 200 and "HttpOnly" in r.headers["set-cookie"] and "strict" in r.headers["set-cookie"].lower()
-    assert post(first).status_code == 403  # works once
-    current = app.codes[-1]
-    for _ in range(4):
-        post("wrong")
-    assert app.codes[-1] != current and post(current).status_code == 403  # guessing replaces the code
+def test_only_the_apps_own_page_gets_a_session(app):
+    """AD-23: no code is asked for, so what keeps other websites out is that they cannot start or use a session."""
+    post = lambda **h: httpx.post(app.url + "/api/session", headers=h)  # noqa: E731
+    for refused in ({}, {"Origin": "http://evil.example"}, {"Origin": "null"}, {"Origin": f"http://localhost:{app.port}"}, {"Origin": "http://127.0.0.1:1"},
+                    {"Origin": app.url, "Host": "evil.example"}, {"Origin": app.url, "Sec-Fetch-Site": "cross-site"}, {"Origin": app.url, "Sec-Fetch-Site": "same-site"}):
+        r = post(**refused)
+        assert r.status_code == 403 and "set-cookie" not in r.headers and "csrf" not in r.json(), refused
+    r = post(Origin=app.url)
+    cookie = r.headers["set-cookie"].lower()
+    assert r.status_code == 200 and "httponly" in cookie and "samesite=strict" in cookie and "access-control-allow-origin" not in r.headers
+    assert httpx.get(app.url + "/api/session").json() == {"csrf": None}  # the token is given only with the cookie
+    assert httpx.get(app.url + "/api/session", cookies=dict(r.cookies)).json() == r.json()
+    app.app.state.access.renew()  # a restart: sessions from before it end
+    assert httpx.get(app.url + "/api/recent", cookies=dict(r.cookies)).status_code == 401
 
 
 def test_limits_and_headers(app, api):
