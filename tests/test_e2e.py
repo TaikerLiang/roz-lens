@@ -240,6 +240,41 @@ def test_review_panel_collapses_and_keeps_what_is_written(app, visit):
     assert panel.get_by_role("textbox").first.input_value() == "half a reply"
 
 
+def test_the_two_sides_can_be_resized(app, visit):
+    page = visit(app)
+    open_mr(page)
+    open_file(page, "reconcile.py")
+    divider, old = page.get_by_role("separator", name="Resize the two sides"), page.locator(".pane[data-side=old]")
+    code = lambda: old.locator(".monaco-editor").bounding_box()["width"]  # noqa: E731
+    half, total = old.bounding_box()["width"], page.locator(".compare").bounding_box()["width"]
+
+    def drag(by):
+        box = divider.bounding_box()
+        x, y = box["x"] + box["width"] / 2, box["y"] + 200
+        page.mouse.move(x, y)
+        page.mouse.down()
+        page.mouse.move(x + by, y, steps=5)
+        page.mouse.up()
+        page.wait_for_timeout(300)
+    drag(150)
+    assert old.bounding_box()["width"] > half + 140 and code() > half + 140  # the editor follows the new width
+    divider.focus()
+    page.keyboard.press("ArrowLeft")
+    wide = old.bounding_box()["width"]
+    assert half + 100 < wide < half + 140
+    drag(total)  # far past the edge: the new side keeps a fifth
+    assert divider.get_attribute("aria-valuenow") == "80"
+    page.reload()  # the ratio is remembered, for every file
+    open_file(page, "PaymentService.java")
+    assert abs(old.bounding_box()["width"] - total * 0.8) < 3
+    divider.dblclick()  # back to half and half
+    page.wait_for_timeout(300)
+    assert abs(old.bounding_box()["width"] - half) < 2 and abs(code() - half) < 2 and divider.get_attribute("aria-valuenow") == "50"
+    page.get_by_role("radio", name="Unified").click()
+    page.locator(".pane[data-side=unified]").wait_for()
+    assert not divider.count()
+
+
 def test_typing_without_a_pause_is_saved(app, visit):
     page = visit(app)
     open_mr(page)

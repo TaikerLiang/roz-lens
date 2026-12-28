@@ -11,6 +11,15 @@ export const partial = (commit: string) => commit.startsWith('since:') ? `Since 
 export const when = (iso: string) => new Date(iso).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
 export const isCode = (e: unknown, code: string) => e instanceof ApiError && e.code === code
 
+/** A bar dragged, or moved with the arrow keys, to resize what is beside it. The value is in whole pixels unless `per` gives the
+ * value's unit per pixel; a double click restores `reset`. */
+export function Divider({ label, value, min, max, onChange, flip, per, reset }: { label: string; value: number; min: number; max: number; onChange: (v: number) => void; flip?: boolean; per?: (el: HTMLElement) => number; reset?: number }) {
+  const clamp = (v: number) => { v = Math.max(min, Math.min(max, v)); return per ? Math.round(v * 10) / 10 : Math.round(v) }, unit = (el: HTMLElement) => (flip ? -1 : 1) * (per?.(el) ?? 1)
+  return <div className="divider" role="separator" aria-orientation="vertical" aria-label={label} aria-valuenow={value} aria-valuemin={min} aria-valuemax={max} tabIndex={0}
+    onKeyDown={e => { const d = { ArrowLeft: -20, ArrowRight: 20 }[e.key]; if (d) onChange(clamp(value + d * unit(e.currentTarget))) }} onDoubleClick={reset === undefined ? undefined : () => onChange(reset)}
+    onPointerDown={e => { const x = e.clientX, el = e.currentTarget, u = unit(el); el.setPointerCapture(e.pointerId); el.onpointermove = m => onChange(clamp(value + (m.clientX - x) * u)); el.onpointerup = () => { el.onpointermove = null } }} />
+}
+
 export function useHash() {
   const [hash, set] = useState(location.hash)
   useEffect(() => { const f = () => set(location.hash); addEventListener('hashchange', f); return () => removeEventListener('hashchange', f) }, [])

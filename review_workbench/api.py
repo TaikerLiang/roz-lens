@@ -61,6 +61,7 @@ class Preferences(BaseModel):
     font_size: int = Field(13, ge=10, le=22)
     left: int = Field(300, ge=180, le=700)
     right: int = Field(360, ge=240, le=800)
+    split: float = Field(50, ge=20, le=80)  # percent of the side-by-side diff given to the old side, so neither side disappears
     left_open: bool = True
     right_open: bool = True
     templates: list[Template] = Field(default_factory=list, max_length=30)  # reusable comment texts
