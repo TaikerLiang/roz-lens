@@ -376,6 +376,16 @@ def test_comment_templates_are_validated(api):
     assert api.get("/api/preferences").json() == good
 
 
+def test_side_by_side_ratio_is_bounded_and_older_preferences_still_load(app, api):
+    prefs = api.get("/api/preferences").json()
+    assert prefs["split"] == 50
+    for bad in (19.9, 80.5, "x"):
+        assert api.put("/api/preferences", json={**prefs, "split": bad}).status_code == 422
+    assert api.put("/api/preferences", json={**prefs, "split": 35.5}).status_code == 204 and api.get("/api/preferences").json()["split"] == 35.5
+    app.service.put_setting("preferences", {k: v for k, v in prefs.items() if k != "split"} | {"left": 420})  # saved before the setting existed
+    assert api.get("/api/preferences").json() == {**prefs, "left": 420, "split": 50}
+
+
 def test_viewed_mark_is_not_carried_when_a_file_cannot_be_compared(app, api, rev, monkeypatch):
     """Regression: two failed lookups looked like two identical files."""
     api.put(f"/api/revisions/{rev}/viewed", json={"path": "tools/reconcile.py", "viewed": True})

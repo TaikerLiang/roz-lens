@@ -1,10 +1,10 @@
 import { useQuery } from '@tanstack/react-query'
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { get, languageFor, query, type CodeSymbol, type Commit, type Diff, type Navigation, type Place, type Places, type Layout, type Preferences, type Revision, type Row, type Side, type Tab } from './api'
 import { createDiffView, languageOf, setTheme, type Anchor, type DiffOptions, type DiffView } from './diffAdapter'
 import { Composer, DraftCard, retarget, ThreadCard, useDrafts, useThreads, write, type At, type Target, type Writing } from './Review'
-import { Busy, Failure, partial, short, when } from './ui'
+import { Busy, Divider, Failure, partial, short, when } from './ui'
 
 const darkMode = matchMedia('(prefers-color-scheme: dark)')
 const LAYOUTS: [Layout, string][] = [['split', 'Side by side'], ['unified', 'Unified'], ['file', 'Full file']]
@@ -124,7 +124,8 @@ export function DiffPane(p: Common & { save: (p: Partial<Preferences>) => void; 
     {!!hidden && <p className="notice">{hidden} {hidden === 1 ? 'comment is' : 'comments are'} on removed lines, which this layout does not show.</p>}
     {f && !d?.unavailable && d!.rows.every(r => r[0] === 'ctx') && <p className="notice">{loose ? 'Only whitespace changed.' : f.status === 'renamed' ? 'Renamed without other changes.' : 'No lines changed.'}</p>}
     {panel}
-    <div ref={host} className="editor" />
+    <div className="compare" style={{ '--split': `${prefs.split}%` } as CSSProperties}><div ref={host} className="editor" />
+      {prefs.layout === 'split' && options && !broken && <Divider label="Resize the two sides" value={prefs.split} min={20} max={80} per={el => 100 / el.parentElement!.offsetWidth} reset={50} onChange={split => save({ split })} />}</div>
     {insets.map(i => createPortal(i.el, node(i.id), i.id))}
   </section>
 }

@@ -6,7 +6,7 @@ import { Help, Palette, QuickOpen, SearchPanel, type Command, type Search } from
 import { Overview } from './Overview'
 import { ReviewPanel, useThreads, type At } from './Review'
 import { inTreeOrder, Tree } from './Tree'
-import { Busy, Failure, partial, short } from './ui'
+import { Busy, Divider, Failure, partial, short } from './ui'
 
 const same = (a: Tab, b: Tab) => a.kind === b.kind && a.path === b.path && a.commit === b.commit
 const MARK = { added: 'A', deleted: 'D', renamed: 'R', modified: 'M' }
@@ -152,10 +152,3 @@ function Loaded({ id, prefs, save, demo, rev }: Props & { rev: Revision }) {
 }
 
 const Stats = ({ f }: { f: ChangedFile }) => <span className="stats">{!f.binary && !f.special && <><i className="plus">+{f.additions}</i> <i className="minus">−{f.deletions}</i></>} <abbr className={f.status} title={f.status + (f.status === 'renamed' ? ` from ${f.old_path}` : '')}>{MARK[f.status]}</abbr></span>
-
-function Divider({ label, value, min, max, onChange, flip }: { label: string; value: number; min: number; max: number; onChange: (v: number) => void; flip?: boolean }) {
-  const clamp = (v: number) => Math.round(Math.max(min, Math.min(max, v))), sign = flip ? -1 : 1
-  return <div className="divider" role="separator" aria-orientation="vertical" aria-label={label} aria-valuenow={value} aria-valuemin={min} aria-valuemax={max} tabIndex={0}
-    onKeyDown={e => { const d = { ArrowLeft: -20, ArrowRight: 20 }[e.key]; if (d) onChange(clamp(value + d * sign)) }}
-    onPointerDown={e => { const x = e.clientX, el = e.currentTarget; el.setPointerCapture(e.pointerId); el.onpointermove = m => onChange(clamp(value + (m.clientX - x) * sign)); el.onpointerup = () => { el.onpointermove = null } }} />
-}
