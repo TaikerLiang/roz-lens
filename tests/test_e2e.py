@@ -275,6 +275,59 @@ def test_the_two_sides_can_be_resized(app, visit):
     assert not divider.count()
 
 
+def select(page, side, first, last):
+    """Drags the mouse from the line that contains first to the line that contains last."""
+    line = lambda text: page.locator(f".pane[data-side={side}] .view-line").filter(has_text=text).first.bounding_box()  # noqa: E731
+    a, b, code = line(first), line(last), page.locator(f".pane[data-side={side}] .monaco-scrollable-element").first.bounding_box()
+    page.mouse.move(code["x"] + 40, a["y"] + a["height"] / 2)
+    page.mouse.down()
+    page.mouse.move(code["x"] + 160, b["y"] + b["height"] / 2, steps=5)
+    page.mouse.up()
+
+
+def on_top(page, side, text):
+    """Which of the selection and the row colours is painted uppermost, under the text, in the middle of the selection on that line."""
+    y = page.locator(f".pane[data-side={side}] .view-line").filter(has_text=text).first.bounding_box()
+    return page.evaluate("""([side, y]) => {
+      const pane = document.querySelector(`.pane[data-side=${side}]`), code = pane.querySelector('.monaco-scrollable-element').getBoundingClientRect()
+      const s = [...pane.querySelectorAll('.view-overlays .selected-text')].map(e => e.getBoundingClientRect()).find(r => r.top <= y && y < r.bottom)
+      if (!s) return 'nothing selected'
+      const x = (Math.max(s.left, code.left) + Math.min(s.right, code.right)) / 2
+      return document.elementsFromPoint(x, y).find(e => e.matches('.view-overlays :is(.selected-text, .row-add, .row-del, .row-picked)'))?.className ?? 'nothing painted'
+    }""", [side, y["y"] + y["height"] / 2])
+
+
+@pytest.mark.parametrize("scheme", ["light", "dark"])
+def test_selected_code_shows_on_changed_lines(app, visit, scheme):
+    # The +/- and picked row colours share Monaco's layer with the selection and used to cover it (#21).
+    page = visit(app, color_scheme=scheme)
+    page.set_viewport_size({"width": 1440, "height": 1100})  # a drag that ends over the scroll bar would scroll sideways
+    open_mr(page)
+    open_file(page, "reconcile.py")
+    number(page, "new", 29).click()  # a draft composer picks an added line
+    page.get_by_label("Draft comment").wait_for()
+    select(page, "old", "return result", "print(f")
+    for text in ("return result", "report(result)", "for order_id, left", "print(f"):
+        assert "selected-text" in on_top(page, "old", text), text
+    select(page, "new", "return result", "out(f")
+    assert page.locator(".pane[data-side=new] .view-overlays .row-picked").count() == 1
+    for text in ("report(result, out", "if not result", "for order_id, left", "out(f"):
+        assert "selected-text" in on_top(page, "new", text), text
+    assert not page.locator(".view-overlays .monaco-editor-background").count()  # rounded inner corners would show the editor colour over a row
+    page.get_by_role("radio", name="Unified").click()
+    page.locator(".pane[data-side=unified]").wait_for()
+    page.wait_for_timeout(300)
+    select(page, "unified", "return result", "out(f")
+    for text in ("report(result)", "report(result, out", "for order_id, left", "out(f"):
+        assert "selected-text" in on_top(page, "unified", text), text
+    page.get_by_role("radio", name="Full file").click()
+    page.locator(".pane[data-side=file]").wait_for()
+    page.wait_for_timeout(300)
+    select(page, "file", "return result", "out(f")
+    for text in ("report(result, out", "for order_id, left", "out(f"):
+        assert "selected-text" in on_top(page, "file", text), text
+
+
 def test_typing_without_a_pause_is_saved(app, visit):
     page = visit(app)
     open_mr(page)

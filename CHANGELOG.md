@@ -7,6 +7,9 @@ Notable changes to Roz Lens (called Review Workbench in 0.1.0), newest first. Nu
 ### Added
 - In the side-by-side diff, drag the line between the two sides to make one wider (arrow keys work too). The ratio is remembered for all files; double-click the line to go back to half and half (issue #23).
 
+### Fixed
+- Selected code was invisible on added, removed and picked lines, so it looked as if code could not be selected there; the selection now shows on every line, in all three layouts (issue #21).
+
 ## 0.2.0 (2026-12-25)
 
 Changes up to and including #19.
