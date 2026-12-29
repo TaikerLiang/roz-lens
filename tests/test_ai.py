@@ -53,6 +53,19 @@ class Fake:
                 if mode in errors:
                     return self.send(*errors[mode], headers=(("Location", "http://127.0.0.1:1/v1/chat/completions"),) if mode == "moved" else ())
                 usage = {"prompt_tokens": 7, "completion_tokens": 3}
+                if mode in ("json_open", "no_done"):  # the whole answer, then the connection is left open
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json" if mode == "json_open" else "text/event-stream")
+                    self.end_headers()
+                    self.wfile.write(json.dumps({"choices": [{"message": {"content": text}, "finish_reason": "stop"}]}).encode() if mode == "json_open" else
+                                     b"data: " + json.dumps({"choices": [{"delta": {"content": text}, "finish_reason": "stop"}]}).encode() + b"\n\n")
+                    try:  # and kept busy, so that only the limit ends it
+                        while not fake.go.wait(0.05):
+                            self.wfile.write(b" " if mode == "json_open" else b": keep-alive\n\n")
+                            self.wfile.flush()
+                    except OSError:
+                        pass
+                    return
                 if not body.get("stream") or mode == "ignores_stream":
                     return self.send(200, {"model": "real-model-1", "choices": [{"message": {"role": "assistant", "content": text}, "finish_reason": "stop"}], "usage": usage})
                 self.send_response(200)
@@ -687,3 +700,14 @@ def test_the_limit_and_close_also_stop_a_connection_still_being_made(fake, monke
         assert failed == ["cut_short"] and time.monotonic() - started < 1 and fake.requests == []
     finally:
         release.set()
+
+
+@pytest.mark.parametrize("mode", ["json_open", "no_done"])
+def test_an_answer_whose_connection_outlives_the_limit_is_a_timeout(fake, mode):
+    """Regression (PR #27 review): ending the call at the limit can give a normal end of data instead of an error, and the answer counted as complete."""
+    fake.mode = mode
+    g = ai.Gateway(fake.address, KEY, "m", limit=0.6)
+    for call in (lambda: list(g.stream(ASK)), lambda: g.complete(ASK)):
+        with pytest.raises(ai.AIError) as e:
+            call()
+        assert e.value.code == "timeout"

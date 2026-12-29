@@ -187,7 +187,10 @@ class Stream:
                 raise AIError("cut_short")
             self._r = self._g._ask(self._body, call)
             if "json" in (self._r.headers.get("Content-Type") or ""):  # a service that ignores the request to stream
-                self.reply = _whole(self._r.read(MAX_OUTPUT + 1))
+                raw = self._r.read(MAX_OUTPUT + 1)
+                if call.ended:  # ending the call can end the data normally
+                    raise self._g._stopped(call)
+                self.reply = _whole(raw)
                 yield self.reply.text
                 return
             for raw in self._r:
@@ -212,6 +215,8 @@ class Stream:
                     self.reply.text += piece
                     if piece or any(thoughts):
                         yield piece
+            if call.ended:
+                raise self._g._stopped(call)
             if not (done or self.reply.finish):
                 raise AIError("cut_short")
         except (AIError, OSError, http.client.HTTPException, ValueError, AttributeError, TypeError) as e:  # timeouts are OSErrors too
