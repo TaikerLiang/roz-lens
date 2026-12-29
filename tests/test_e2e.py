@@ -328,6 +328,22 @@ def test_selected_code_shows_on_changed_lines(app, visit, scheme):
         assert "selected-text" in on_top(page, "file", text), text
 
 
+def test_brackets_are_never_coloured(app, visit):
+    """Bracket colours are off, also after Monaco resets every model's options, which it does whenever an editor is created or changed."""
+    page = visit(app)
+    open_mr(page)
+    coloured = lambda: page.locator(".monaco-editor [class*='bracket-highlighting-']").count()  # noqa: E731
+    for name in ("reconcile.py", "PaymentService.java"):
+        open_file(page, name)
+        page.wait_for_timeout(500)
+        assert coloured() == 0, name
+    page.get_by_role("button", name="Larger code").click()  # changes the options of every editor
+    page.get_by_role("radio", name="Unified").click()
+    page.locator(".pane[data-side=unified] .view-line").first.wait_for()
+    page.wait_for_timeout(500)
+    assert coloured() == 0
+
+
 def test_typing_without_a_pause_is_saved(app, visit):
     page = visit(app)
     open_mr(page)
@@ -522,9 +538,11 @@ def test_compare_versions_blame_and_history(start, visit):
 
 
 def word(page, line_text, text, side="new"):
-    """A piece of code on screen: the text inside the line that contains line_text."""
+    """A piece of code on screen, to click or hover: the text inside the line that contains line_text. Monaco may draw it in one piece with its neighbours."""
     line = page.locator(f".pane[data-side={side}] .view-line").filter(has_text=line_text).first
-    return line.locator("span > span").filter(has_text=text).last
+    piece = line.locator("span > span").filter(has_text=text).last
+    box = piece.evaluate("(e, t) => { const r = document.createRange(), n = e.firstChild, i = n.textContent.indexOf(t); r.setStart(n, i); r.setEnd(n, i + t.length); const a = r.getBoundingClientRect(), b = e.getBoundingClientRect(); return { x: a.x - b.x + a.width / 2, y: a.y - b.y + a.height / 2 } }", text)
+    return type("Word", (), {"click": lambda _, **k: piece.click(position=box, **k), "hover": lambda _, **k: piece.hover(position=box, **k)})()
 
 
 def cursor(page, line_text, right, side="new"):
