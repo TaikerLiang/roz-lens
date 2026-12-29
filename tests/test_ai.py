@@ -53,6 +53,18 @@ class Fake:
                 if mode in errors:
                     return self.send(*errors[mode], headers=(("Location", "http://127.0.0.1:1/v1/chat/completions"),) if mode == "moved" else ())
                 usage = {"prompt_tokens": 7, "completion_tokens": 3}
+                if mode == "slow_error":  # an error whose text arrives one byte at a time
+                    self.send_response(503)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", "100000")
+                    self.end_headers()
+                    try:
+                        while not fake.go.wait(0.05):
+                            self.wfile.write(b" ")
+                            self.wfile.flush()
+                    except OSError:
+                        pass
+                    return
                 if mode in ("json_open", "no_done"):  # the whole answer, then the connection is left open
                     self.send_response(200)
                     self.send_header("Content-Type", "application/json" if mode == "json_open" else "text/event-stream")
@@ -702,9 +714,10 @@ def test_the_limit_and_close_also_stop_a_connection_still_being_made(fake, monke
         release.set()
 
 
-@pytest.mark.parametrize("mode", ["json_open", "no_done"])
+@pytest.mark.parametrize("mode", ["json_open", "no_done", "slow_error"])
 def test_an_answer_whose_connection_outlives_the_limit_is_a_timeout(fake, mode):
-    """Regression (PR #27 review): ending the call at the limit can give a normal end of data instead of an error, and the answer counted as complete."""
+    """Regression (PR #27 review): ending the call at the limit can give a normal end of data instead of an error, and the answer counted as complete;
+    an error whose text was still arriving was reported as the service's error."""
     fake.mode = mode
     g = ai.Gateway(fake.address, KEY, "m", limit=0.6)
     for call in (lambda: list(g.stream(ASK)), lambda: g.complete(ASK)):

@@ -292,6 +292,8 @@ class Gateway:
                 error = said.get("error") or said.get("message")
             except (ValueError, AttributeError, OSError, http.client.HTTPException):
                 error = None
+            if call.ended:  # the limit, or a cancel, came while its text was arriving
+                raise self._stopped(call) from None
             kind = json.dumps(error) if isinstance(error, dict) else ""
             if e.code in (401, 403):
                 raise AIError("key_rejected", e.code) from None  # its text may quote part of the key
