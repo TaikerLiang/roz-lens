@@ -151,6 +151,18 @@ def test_a_live_run_reads_the_key_from_secrets_json_and_never_prints_it(tmp_path
     assert 'default=Path("~/.roz-lens")' in Path(evaluate.__file__).read_text() and evaluate.CACHE.name == ".roz-lens-evals"  # the app's data folder (AD-27)
 
 
+def test_a_demo_models_key_is_found_with_the_demo_folder_as_home(tmp_path):
+    """Regression (PR #30 review): a model saved in demo mode is in HOME/demo/review.db, its key in HOME/secrets.json."""
+    from test_ai import KEY
+
+    from review_workbench.__main__ import build
+    s = build(tmp_path / "home", demo=True)
+    s.save_ai_model("m", "https://models.example.invalid/v1", "model-x", KEY, remember=True)
+    s.demo.close()
+    gateway, m = evaluate._model(tmp_path / "home/demo", "m", None)
+    assert gateway._key == KEY and m["model"] == "model-x"
+
+
 def test_the_harness_cannot_write_anywhere_or_read_reference_comments():
     code = (ROOT / "review_workbench/evaluate.py").read_text().split('"""', 2)[2]
     assert not re.search(r"gitlab|WriteClient|send_draft|add_draft|urllib|http\.client|subprocess|reference|\bpush\b|github", code, re.I)

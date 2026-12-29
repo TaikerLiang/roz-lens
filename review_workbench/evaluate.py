@@ -349,9 +349,12 @@ def _model(home, name, ca_file):
     m = Database(home / "review.db").one("SELECT name, address, model FROM ai_model WHERE name=?", name)
     if not m:
         raise SystemExit(f"There is no model called {name!r} in {home}. Add it in the app's Settings.")
-    key = TokenStore(home / SECRETS).get("ai:" + name)  # never printed
+    secrets = home / SECRETS
+    if home.name == "demo" and not secrets.exists():  # the demo's model keys are kept in the folder above it
+        secrets = home.parent / SECRETS
+    key = TokenStore(secrets).get("ai:" + name)  # never printed
     if not key:
-        raise SystemExit(f"No key is saved for {name!r} in {home / SECRETS}. Enter it in the app's Settings with “Remember the key” ticked.")
+        raise SystemExit(f"No key is saved for {name!r} in {secrets}. Enter it in the app's Settings with “Remember the key” ticked.")
     return ai.Gateway(m["address"], key, m["model"], ca_file, review.READ_TIMEOUT), m
 
 
