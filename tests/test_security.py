@@ -253,10 +253,13 @@ def test_keychain_entries_are_copied_once(tmp_path):
     assert credentials.copy_from_keychain(path, home, ring) == (0, 0) and "ai:fast" not in json.loads(path.read_text())
     path.write_text(json.dumps({"ai:fast": "entered since"}))  # a value already in the file is never replaced
     assert credentials.copy_from_keychain(path, home, ring) == (0, 0) and json.loads(path.read_text()) == {"ai:fast": "entered since"}
-    path.unlink()
+    path.unlink()  # deleting all saved secrets: the keychain's old entries do not come back
+    assert credentials.copy_from_keychain(path, home, ring) == (0, 0) and not path.exists()
+    (home / credentials.COPIED).unlink()
     assert credentials.copy_from_keychain(path, home, Keyring(broken=True)) == (0, 4) and json.loads(path.read_text()) == {}
-    path.unlink()
+    path.unlink(), (home / credentials.COPIED).unlink()
     assert credentials.copy_from_keychain(path, home, None) == (0, 0) and json.loads(path.read_text()) == {}  # no keychain, as on Ubuntu
+    assert (home / credentials.COPIED).stat().st_mode & 0o777 == 0o600
 
 
 def test_keychain_copy_with_a_relative_home(tmp_path, monkeypatch):

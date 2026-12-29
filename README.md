@@ -35,7 +35,7 @@ Open the address it prints. There is no password: anyone who can log in to this 
 ### Saved tokens and keys
 A GitLab token or model API key you ask to remember is saved in `secrets.json` in the data folder, as plain text. The file can be read by your user account only (the file is 0600, the folder 0700; wider permissions are tightened), but any program you run can read it, and so can backups of your home folder made by other tools. Without the tick it is kept in memory until the app stops. It is never in the database, in `--backup` copies, in logs or on the page.
 
-- To delete one: **Forget token** in Settings, or remove the model, or enter the token or key again with the box unticked. To delete all: stop the app and delete `~/.roz-lens/secrets.json`.
+- To delete one: **Forget token** in Settings, or remove the model, or enter the token or key again with the box unticked. To delete all: stop the app and delete `~/.roz-lens/secrets.json`; it is not filled again from the keychain.
 - Earlier versions kept them in the macOS Keychain (or the Linux Secret Service). They are copied to `secrets.json` once, the first time this version starts, and are left in the keychain, which is not used after that. To remove them there: in Keychain Access, delete the items named `review-workbench`, or run `security delete-generic-password -s review-workbench` until it reports that nothing was found; on Linux, `secret-tool clear service review-workbench`.
 
 ## Code navigation (optional, off by default)

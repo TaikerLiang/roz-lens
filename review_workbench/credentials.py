@@ -9,6 +9,7 @@ import tempfile
 from contextlib import contextmanager
 
 SECRETS = "secrets.json"
+COPIED = ".keychain-copied"  # marks that the keychain was copied, so deleting secrets.json later does not bring old entries back
 SERVICE = "review-workbench"  # the system keychain entries of earlier versions, read once by copy_from_keychain
 # Named backends only. keyring's own selection can be configured to use plaintext files, so it is never used.
 SECURE = (("keyring.backends.macOS", "Keyring"), ("keyring.backends.SecretService", "Keyring"), ("keyring.backends.kwallet", "DBusKeyring"))
@@ -139,10 +140,12 @@ def keychain_names(home):
 
 
 def copy_from_keychain(path, home, backend):
-    """Once, while secrets.json does not exist yet: copies what earlier versions saved in the system keychain. The keychain is left as it is
+    """Once: copies what earlier versions saved in the system keychain, unless secrets.json already exists. The keychain is left as it is
     and is not used afterwards. Returns how many were copied and how many could not be read."""
+    done = path.parent / COPIED
     with _locked(path.parent):  # the app and the demo may start together
-        if path.exists():
+        if done.exists() or path.exists():
+            os.close(os.open(done, os.O_WRONLY | os.O_CREAT, 0o600))
             return 0, 0
         found, failed = {}, 0
         for name in keychain_names(home) if backend else ():
@@ -154,4 +157,5 @@ def copy_from_keychain(path, home, backend):
             if secret:
                 found[name] = secret
         _write(path, found)
+        os.close(os.open(done, os.O_WRONLY | os.O_CREAT, 0o600))
     return len(found), failed

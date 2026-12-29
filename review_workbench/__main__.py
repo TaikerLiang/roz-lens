@@ -102,11 +102,10 @@ def serve(a, sock, demo, home):
         runtime = a.java_runtime or (os.environ.get("JAVA_HOME") and Path(os.environ["JAVA_HOME"]))
         tools = dict(node=shutil.which("node"), python_server=STATIC.parent / "node_modules" / "pyright" / "langserver.index.js", java_server=a.java_server, java_runtime=runtime, jdk=a.jdk)
     secrets = home / SECRETS
-    if not secrets.exists():  # once: what earlier versions saved in the system keychain
-        copied, failed = copy_from_keychain(secrets, home, secure_backend())
-        if copied or failed:
-            print(f"  {copied} tokens and keys saved in the system keychain were copied to {secrets}. The keychain still has them; README.md says how to remove them."
-                  + (f" {failed} could not be read: enter them again in Settings." if failed else ""), flush=True)
+    copied, failed = copy_from_keychain(secrets, home, secure_backend())  # once: what earlier versions saved in the system keychain
+    if copied or failed:
+        print(f"  {copied} tokens and keys saved in the system keychain were copied to {secrets}. The keychain still has them; README.md says how to remove them."
+              + (f" {failed} could not be read: enter them again in Settings." if failed else ""), flush=True)
     if tighten(secrets):
         print(f"  {secrets} could be read by others. It is now readable by you only.", flush=True)
     service = build(home, demo, a.demo_new_revision, a.ca_file, tools)
