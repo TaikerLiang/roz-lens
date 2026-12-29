@@ -6,6 +6,7 @@ import json
 import os
 import sqlite3
 import tempfile
+from contextlib import contextmanager
 
 SECRETS = "secrets.json"
 SERVICE = "review-workbench"  # the system keychain entries of earlier versions, read once by copy_from_keychain
@@ -60,6 +61,17 @@ def _write(path, saved):
         raise
 
 
+@contextmanager
+def _locked(folder):
+    """One change to the secrets file at a time, also between the app and the demo running side by side."""
+    fd = os.open(folder, os.O_RDONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
 class TokenStore:
     def __init__(self, path=None):
         """path: the secrets file. Without one, everything is held in memory (the demo's synthetic GitLab token)."""
@@ -97,9 +109,7 @@ class TokenStore:
             return False
 
     def _update(self, name, secret):
-        folder = os.open(self._path.parent, os.O_RDONLY)
-        try:
-            fcntl.flock(folder, fcntl.LOCK_EX)  # one change at a time, also between the app and the demo running side by side
+        with _locked(self._path.parent):
             saved = _read(self._path)
             if saved.get(name) == secret:
                 return
@@ -108,8 +118,6 @@ class TokenStore:
             else:
                 saved[name] = secret
             _write(self._path, saved)
-        finally:
-            os.close(folder)
 
 
 def keychain_names(home):
@@ -118,7 +126,7 @@ def keychain_names(home):
     for db in (home / "review.db", home / "demo" / "review.db"):
         if not db.exists():
             continue
-        c = sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)
+        c = sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True)
         try:
             gitlab = c.execute("SELECT value FROM setting WHERE key='gitlab'").fetchone()
             names += [json.loads(gitlab[0])["url"]] if gitlab else []
@@ -133,16 +141,17 @@ def keychain_names(home):
 def copy_from_keychain(path, home, backend):
     """Once, while secrets.json does not exist yet: copies what earlier versions saved in the system keychain. The keychain is left as it is
     and is not used afterwards. Returns how many were copied and how many could not be read."""
-    if path.exists():
-        return 0, 0
-    found, failed = {}, 0
-    for name in keychain_names(home) if backend else ():
-        try:
-            secret = backend.get_password(SERVICE, name)
-        except Exception:  # locked or refused
-            failed += 1
-            continue
-        if secret:
-            found[name] = secret
-    _write(path, found)
+    with _locked(path.parent):  # the app and the demo may start together
+        if path.exists():
+            return 0, 0
+        found, failed = {}, 0
+        for name in keychain_names(home) if backend else ():
+            try:
+                secret = backend.get_password(SERVICE, name)
+            except Exception:  # locked or refused
+                failed += 1
+                continue
+            if secret:
+                found[name] = secret
+        _write(path, found)
     return len(found), failed

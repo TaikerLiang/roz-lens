@@ -259,6 +259,41 @@ def test_keychain_entries_are_copied_once(tmp_path):
     assert credentials.copy_from_keychain(path, home, None) == (0, 0) and json.loads(path.read_text()) == {}  # no keychain, as on Ubuntu
 
 
+def test_keychain_copy_with_a_relative_home(tmp_path, monkeypatch):
+    """Regression (PR #30 review): `--home data` made the read-only database address fail, and the app did not start."""
+    from review_workbench.db import Database
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "data").mkdir()
+    with Database(tmp_path / "data/review.db").write() as c:
+        c.execute("INSERT INTO ai_model(name, address, model, created_at) VALUES('fast', 'https://models.example.invalid/v1', 'm', 'now')")
+    ring = Keyring()
+    ring.kept = {("review-workbench", "ai:fast"): KEY}
+    assert credentials.copy_from_keychain(Path("data") / credentials.SECRETS, Path("data"), ring) == (1, 0)
+    assert json.loads((tmp_path / "data" / credentials.SECRETS).read_text()) == {"ai:fast": KEY}
+
+
+def test_keychain_copy_waits_for_another_start(tmp_path):
+    """Regression (PR #30 review): the app and the demo starting together could both copy, and the later copy overwrote a key saved meanwhile."""
+    import fcntl
+    import threading
+    home = tmp_path / "home"
+    home.mkdir(mode=0o700)
+    path, ring, done = home / credentials.SECRETS, Keyring(), []
+    ring.kept = {("review-workbench", "ai:fast"): "from the keychain"}
+    folder = os.open(home, os.O_RDONLY)
+    fcntl.flock(folder, fcntl.LOCK_EX)  # the other start, in the middle of its copy
+    try:
+        copying = threading.Thread(target=lambda: done.append(credentials.copy_from_keychain(path, home, ring)))
+        copying.start()
+        copying.join(0.3)
+        assert copying.is_alive() and not path.exists()
+        path.write_text(json.dumps({"ai:new": "saved since"}))
+    finally:
+        os.close(folder)
+    copying.join(5)
+    assert done == [(0, 0)] and json.loads(path.read_text()) == {"ai:new": "saved since"}
+
+
 def test_setup_with_a_real_style_server(tmp_path, app):
     """The non-demo path: address, token check, then repositories, with the token saved in a secrets file."""
     from review_workbench.db import Database
