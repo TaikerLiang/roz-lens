@@ -2,6 +2,7 @@
 import json
 import threading
 import time
+from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
@@ -16,6 +17,7 @@ class Fake:
 
     def __init__(self):
         fake, self.requests, self.mode, self.pieces, self.modes, self.answers = self, [], "ok", ["Hel", "lo ", "there"], [], []
+        self.thoughts = []  # reasoning a thinking model sends before its answer, as reasoning_content and reasoning in turn
 
         class Handler(BaseHTTPRequestHandler):
             def log_message(self, *a):
@@ -37,6 +39,10 @@ class Fake:
                 text = "".join(pieces)
                 if mode == "old_stream" and "stream_options" in body:
                     return self.send(400, {"error": {"message": "Unrecognized request argument supplied: stream_options"}})
+                if mode == "no_thinking_option" and "chat_template_kwargs" in body:
+                    return self.send(400, {"error": {"message": "Unrecognized request argument supplied: chat_template_kwargs", "type": "invalid_request_error"}})
+                if mode == "slow_headers":  # still thinking before it sends anything at all
+                    fake.go.wait(10)
                 if self.path != "/v1/chat/completions":
                     return self.send(404, {"error": {"message": "no such route"}})
                 if mode == "newer" and "max_tokens" in body:
@@ -52,17 +58,32 @@ class Fake:
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
                 self.end_headers()
+                if mode in ("silent", "trickle"):  # nothing arrives, or only keep-alive lines
+                    try:
+                        while not fake.go.wait(0.05 if mode == "trickle" else 10) and mode == "trickle":
+                            self.wfile.write(b": keep-alive\n\n")
+                            self.wfile.flush()
+                    except OSError:
+                        pass
+                    return
+                self.wfile.write(b"data: " + json.dumps({"choices": [{"delta": {"role": "assistant", "content": ""}, "finish_reason": None}]}).encode() + b"\n\n")
+                for i, thought in enumerate(fake.thoughts):
+                    self.wfile.write(b"data: " + json.dumps({"choices": [{"delta": {("reasoning_content", "reasoning")[i % 2]: thought}, "finish_reason": None}]}).encode() + b"\n\n")
+                    self.wfile.flush()
+                    fake.thought = i + 1
+                    if mode == "thinking":
+                        fake.mind.wait(10)
                 for i, piece in enumerate(pieces):
                     if mode == "cut" and i == 2:
                         return
                     self.wfile.write(b": keep-alive\n\ndata: " + json.dumps({"model": "real-model-1", "choices": [{"delta": {"content": piece}, "finish_reason": None}]}).encode() + b"\n\n")
                     self.wfile.flush()
                     fake.sent = i + 1
-                    if mode == "slow":
+                    if mode in ("slow", "thinking"):
                         fake.go.wait(10)
                 self.wfile.write(b"data: " + json.dumps({"choices": [{"delta": {}, "finish_reason": "stop"}], **({"usage": usage} if "stream_options" in body else {})}).encode() + b"\n\ndata: [DONE]\n\n")
 
-        self.go, self.sent = threading.Event(), 0
+        self.go, self.mind, self.sent, self.thought = threading.Event(), threading.Event(), 0, 0  # go: answer on; mind: think on
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.server.daemon_threads = True
         self.address = f"http://127.0.0.1:{self.server.server_address[1]}/v1"
@@ -70,6 +91,7 @@ class Fake:
 
     def close(self):
         self.go.set()
+        self.mind.set()
         self.server.shutdown()
         self.server.server_close()
 
@@ -172,7 +194,7 @@ def test_too_large_and_too_slow(fake, monkeypatch):
     monkeypatch.setattr(ai, "MAX_OUTPUT", 4 << 20)
     fake.mode = "slow"
     with pytest.raises(ai.AIError) as e:
-        list(ai.Gateway(fake.address, KEY, "m", timeout=0.3).stream(ASK))
+        list(ai.Gateway(fake.address, KEY, "m", limit=0.3).stream(ASK))
     assert e.value.code == "timeout"
 
 
@@ -183,8 +205,8 @@ def test_models_and_keys(app, api, fake):
     assert api.post("/api/ai/models/fast/test").json()["error"] == "no_model"
     save = lambda name, **k: api.put(f"/api/ai/models/{name}", json={"address": fake.address, "model": "model-a", **k})  # noqa: E731
     assert save("fast", key=KEY).status_code == 204 and save("Careful one", model="vendor/model-b:latest").status_code == 204
-    assert api.get("/api/ai/models").json()["models"] == [{"name": "Careful one", "address": fake.address, "model": "vendor/model-b:latest", "key": False, "default": False},
-                                                         {"name": "fast", "address": fake.address, "model": "model-a", "key": True, "default": True}]
+    assert api.get("/api/ai/models").json()["models"] == [{"name": "Careful one", "address": fake.address, "model": "vendor/model-b:latest", "key": False, "default": False, "time_limit": 10, "thinking_off": False},
+                                                         {"name": "fast", "address": fake.address, "model": "model-a", "key": True, "default": True, "time_limit": 10, "thinking_off": False}]
     r = api.post("/api/ai/models/fast/test").json()
     assert (r["reply"], r["model"], r["usage"]) == ("Hello there", "real-model-1", {"input": 7, "output": 3})
     assert fake.requests[0][2]["messages"] == [{"role": "user", "content": "Reply with the single word: ready"}] and len(fake.requests) == 1  # one fixed sentence, no code
@@ -350,7 +372,7 @@ def test_coverage_counts_only_answered_requests_whatever_ends_the_run(app, api, 
     r = finished(api, start(api, rev))
     assert r["status"] == "FAILED" and fake.requests == [] and {c["state"] for c in r["coverage"]} == {"not_covered", "skipped"}
     assert all(c["reason"] for c in r["coverage"])
-    assert app.service._gateway_checked("fast")[0]._timeout == review.READ_TIMEOUT == 300  # reviews may wait longer than the connection test for a thinking model
+    assert app.service._gateway_checked("fast")[0].limit == 600 and app.service._gateway("fast", test=True)[0].limit == ai.TEST_LIMIT == 120  # a review gets the model's limit, a test at most two minutes
 
 
 def test_a_run_whose_worker_is_gone_can_still_be_cancelled(app, api, rev, fake):
@@ -507,7 +529,134 @@ def test_http_and_https_addresses_are_treated_alike(app, api, fake):
     address = fake.address.replace("127.0.0.1", "localhost")  # a host name, as an internal service has
     assert api.put("/api/ai/models/inside", json={"address": address, "model": "model-a", "key": KEY}).status_code == 204
     m, = api.get("/api/ai/models").json()["models"]
-    assert m == {"name": "inside", "address": address, "model": "model-a", "key": True, "default": True}
+    assert m == {"name": "inside", "address": address, "model": "model-a", "key": True, "default": True, "time_limit": 10, "thinking_off": False}
     assert api.post("/api/ai/models/inside/test").json()["reply"] == "Hello there"
     for ok in ("http://models.internal.example/team/v1", "http://10.0.0.5:8080/v1", "http://host", "http://host/v1/projects/a:b%20c", "https://host/v1"):
         assert ai.check_address(ok) == ok
+
+
+# --- slow and thinking models (issue #22, AD-26) -------------------------------------------------------------------------
+
+def test_thinking_is_counted_but_is_not_the_answer(gateway, fake, monkeypatch):
+    fake.thoughts = ['Maybe {"summary": "not this", "findings": []}', " so."]
+    s = gateway.stream(ASK)
+    assert list(s) == ["", "", "Hel", "lo ", "there"] and s.reply.text == "Hello there" and s.thinking == sum(map(len, fake.thoughts))  # the role-only first chunk yields nothing
+    monkeypatch.setattr(ai, "MAX_OUTPUT", 30)  # a model that never stops thinking is stopped too
+    with pytest.raises(ai.AIError) as e:
+        list(gateway.stream(ASK))
+    assert e.value.code == "too_large"
+
+
+def test_thinking_off_is_sent_only_when_ticked_and_a_refusal_says_what_to_do(fake):
+    plain, off = ai.Gateway(fake.address, KEY, "m"), ai.Gateway(fake.address, KEY, "m", thinking_off=True)
+    for g in (plain, off):
+        g.complete(ASK)
+        list(g.stream(ASK))
+    assert [b.get("chat_template_kwargs") for _, _, b in fake.requests] == [None, None, {"enable_thinking": False}, {"enable_thinking": False}]
+    assert {k for _, _, b in fake.requests[:2] for k in b} == {"model", "messages", "stream", "max_tokens", "stream_options"}  # unchanged when off
+    fake.mode, fake.requests = "no_thinking_option", []
+    for call in (lambda: off.complete(ASK), lambda: list(off.stream(ASK))):
+        with pytest.raises(ai.AIError) as e:
+            call()
+        assert (e.value.code, e.value.status) == ("thinking_refused", 400) and "Untick “Turn off thinking” for this model in Settings." in e.value.message
+    assert len(fake.requests) == 2 and plain.complete(ASK).text == "Hello there"  # never asked again without it
+    assert "thinking_refused" in reviewer.FATAL  # the other parts of a review would be refused the same way
+
+
+@pytest.mark.parametrize("mode", ["slow_headers", "silent", "trickle", "thinking", "slow"])
+def test_the_time_limit_covers_the_whole_request(fake, mode):
+    """From sending the request until the answer ends: waiting for the headers, silence, keep-alive lines that trickle in, thinking and a slow answer."""
+    fake.mode, fake.thoughts = mode, ["Hmm."]
+    g, started = ai.Gateway(fake.address, KEY, "m", limit=0.6), time.monotonic()
+    with pytest.raises(ai.AIError) as e:
+        list(g.stream(ASK))
+    assert e.value.code == "timeout" and e.value.message == "The model took too long to answer. It did not finish within 0.01 minutes." and 0.55 < time.monotonic() - started < 3
+    if mode == "slow_headers":
+        with pytest.raises(ai.AIError) as e:
+            g.complete(ASK)
+        assert e.value.code == "timeout"
+
+
+def test_close_ends_a_request_still_waiting_for_the_model(fake):
+    fake.mode = "slow_headers"
+    s, failed = ai.Gateway(fake.address, KEY, "m").stream(ASK), []
+    reader = threading.Thread(target=lambda: failed.append(pytest.raises(ai.AIError, list, s).value.code))
+    reader.start()
+    until(lambda: fake.requests)
+    started = time.monotonic()
+    s.close()
+    reader.join(3)
+    assert failed == ["cut_short"] and time.monotonic() - started < 2
+    s = ai.Gateway(fake.address, KEY, "m").stream(ASK)
+    s.close()  # before it was sent: nothing is sent
+    with pytest.raises(ai.AIError):
+        list(s)
+    assert len(fake.requests) == 1
+
+
+def test_the_settings_are_saved_shown_and_checked(api, fake):
+    save = lambda **k: api.put("/api/ai/models/slow", json={"address": fake.address, "model": "model-a", "key": KEY, **k})  # noqa: E731
+    assert save(time_limit=25, thinking_off=True).status_code == 204
+    m, = api.get("/api/ai/models").json()["models"]
+    assert (m["time_limit"], m["thinking_off"]) == (25, True)
+    api.post("/api/ai/models/slow/test")
+    assert fake.requests[-1][2]["chat_template_kwargs"] == {"enable_thinking": False}
+    fake.mode = "no_thinking_option"
+    r = api.post("/api/ai/models/slow/test")
+    assert (r.status_code, r.json()["error"]) == (502, "ai_thinking_refused") and "Untick" in r.json()["message"]
+    for bad in (0, 61, 1.5, "ten", None, -1):
+        assert save(time_limit=bad).status_code == 422, bad
+    assert save(thinking_off="maybe").status_code == 422
+    assert save(time_limit=1).status_code == save(time_limit=60).status_code == 204 and api.get("/api/ai/models").json()["models"][0]["time_limit"] == 60
+    assert save().status_code == 204 and [(m["time_limit"], m["thinking_off"]) for m in api.get("/api/ai/models").json()["models"]] == [(10, False)]  # the defaults
+
+
+def test_a_running_part_shows_thinking_answer_time_and_limit(app, api, rev, fake):
+    api.put("/api/ai/models/fast", json={"address": fake.address, "model": "model-a", "key": KEY, "time_limit": 25})
+    fake.mode, fake.thoughts, fake.pieces = "thinking", ["Checking the retry loop.", " And the ledger."], ['{"summary": ', '"Thought it through.", "findings": []}']
+    run_id = start(api, rev)
+    task = lambda: (api.get(f"/api/ai/runs/{run_id}").json()["tasks"] or [{}])[0]  # noqa: E731
+    until(lambda: task().get("thinking"))
+    r = api.get(f"/api/ai/runs/{run_id}").json()
+    t = r["tasks"][0]
+    assert (r["status"], t["status"], t["thinking"], t["received"], r["budget"]["time_limit"], r["budget"]["thinking_off"]) == ("REVIEWING", "RUNNING", 24, 0, 25, False)
+    assert t["started_at"] and time.time() - datetime.fromisoformat(t["started_at"]).timestamp() < 5
+    fake.mind.set()
+    until(lambda: task()["received"])
+    fake.go.set()
+    r = finished(api, run_id)
+    t = r["tasks"][0]
+    assert (r["status"], r["summary"], t["thinking"], t["received"]) == ("COMPLETED", "Thought it through.", 40, len("".join(fake.pieces)))
+    assert "retry loop" not in "".join(str(x) for t in ("ai_log", "ai_run", "ai_task", "ai_finding") for x in app.service.db.all(f"SELECT * FROM {t}"))  # thinking is counted, never kept
+
+
+def test_a_part_stops_at_its_models_time_limit_and_cancel_does_not_wait_for_it(app, api, rev, fake):
+    api.put("/api/ai/models/fast", json={"address": fake.address, "model": "model-a", "key": KEY})
+    fake.mode = "trickle"
+    with app.service.db.write() as c:  # a fraction of a minute is only possible here, not through the API
+        c.execute("UPDATE ai_model SET time_limit=0.01")
+    started = time.monotonic()
+    r = finished(api, start(api, rev))
+    assert (r["status"], r["error"], r["tasks"][0]["status"]) == ("FAILED", "The model took too long to answer. It did not finish within 0.01 minutes.", "FAILED") and time.monotonic() - started < 5
+    assert app.service.db.all("SELECT result FROM ai_log") == [{"result": "timeout"}]
+    with app.service.db.write() as c:
+        c.execute("UPDATE ai_model SET time_limit=10")
+    fake.mode, fake.requests = "slow_headers", []
+    run_id = start(api, rev)
+    until(lambda: fake.requests)
+    time.sleep(0.2)
+    started = time.monotonic()
+    assert api.post(f"/api/ai/runs/{run_id}/cancel").status_code == 204
+    assert finished(api, run_id, timeout=3)["status"] == "CANCELLED" and time.monotonic() - started < 3
+
+
+def test_older_models_get_the_default_limit_with_thinking_on(tmp_path, monkeypatch):
+    from review_workbench import db
+    with monkeypatch.context() as m:
+        m.setattr(db, "MIGRATIONS", db.MIGRATIONS[:8])
+        old = db.Database(tmp_path / "review.db")
+        with old.write() as c:
+            c.execute("INSERT INTO ai_model(name, address, model, created_at) VALUES('fast', 'http://models.internal.example/v1', 'model-a', 't')")
+    new = db.Database(tmp_path / "review.db")
+    assert new.one("SELECT name, address, time_limit, thinking_off, allow_http FROM ai_model") == {"name": "fast", "address": "http://models.internal.example/v1", "time_limit": 10, "thinking_off": 0, "allow_http": 0}
+    assert "thinking" in {r["name"] for r in new.all("PRAGMA table_info(ai_task)")}

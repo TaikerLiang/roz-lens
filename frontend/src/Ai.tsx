@@ -1,12 +1,12 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { useState, type FormEvent } from 'react'
+import { useEffect, useState, type FormEvent } from 'react'
 import { api, get, type Revision } from './api'
 import { Markdown } from './Markdown'
 import { Busy, Failure, when } from './ui'
 
-interface Model { name: string; address: string; model: string; key: boolean; default: boolean }
+interface Model { name: string; address: string; model: string; key: boolean; default: boolean; time_limit: number; thinking_off: boolean }
 interface Tested { reply: string; model: string | null; ms: number }
-const blank = { name: '', address: '', model: '', key: '', remember: true, known: false }
+const blank = { name: '', address: '', model: '', key: '', remember: true, known: false, time_limit: '10', thinking_off: false }
 
 /** The models that can be asked, each an OpenAI-compatible address with its own key. */
 export function AiModels() {
@@ -15,7 +15,7 @@ export function AiModels() {
   const run = async (what: string, f: () => Promise<unknown>) => { setBusy(what); setError(null); try { await f(); await client.invalidateQueries({ queryKey: ['ai-models'] }) } catch (e) { setError(e) } finally { setBusy('') } }
   const submit = (e: FormEvent) => {
     e.preventDefault(); const f = form!
-    run('save', async () => { await api('PUT', `/ai/models/${encodeURIComponent(f.name.trim())}`, { address: f.address.trim(), model: f.model.trim(), key: f.key.trim(), remember: f.remember }); setTested(t => ({ ...t, [f.name.trim()]: undefined! })); setForm(null) })
+    run('save', async () => { await api('PUT', `/ai/models/${encodeURIComponent(f.name.trim())}`, { address: f.address.trim(), model: f.model.trim(), key: f.key.trim(), remember: f.remember, time_limit: +f.time_limit, thinking_off: f.thinking_off }); setTested(t => ({ ...t, [f.name.trim()]: undefined! })); setForm(null) })
   }
   const test = async (name: string) => {
     setBusy('test' + name); setTested(t => ({ ...t, [name]: undefined! }))
@@ -26,9 +26,10 @@ export function AiModels() {
   return <section className="models" aria-label="AI models">
     <p className="hint">Each model is reached through an OpenAI-compatible address with its own API key. Whatever you later ask a model to review is sent to that address, so add only services you are allowed to use. Testing sends one fixed sentence and no code.</p>
     <ul>{list.data.models.map(m => { const t = tested[m.name]; return <li key={m.name}>
-      <div className="inline"><b>{m.name}</b>{m.default && <span className="tag">Default</span>}<span className="grow" /><span className="hint">{m.key ? 'Key saved' : 'No key'}</span></div>
+      <div className="inline"><b>{m.name}</b>{m.default && <span className="tag">Default</span>}{m.thinking_off && <span className="tag">Thinking off</span>}<span className="grow" /><span className="hint">{m.key ? 'Key saved' : 'No key'}</span></div>
       <div className="hint mono">{m.model} at {m.address}</div>
-      <div className="buttons"><button disabled={!!busy || !m.key} onClick={() => test(m.name)}>{busy === 'test' + m.name ? 'Asking…' : 'Test'}</button><button disabled={!!busy} onClick={() => { setError(null); setForm({ ...blank, name: m.name, address: m.address, model: m.model, known: true, remember: list.data.can_remember }) }}>Edit</button>
+      <div className="hint">Time limit: {m.time_limit} {m.time_limit === 1 ? 'minute' : 'minutes'} per request</div>
+      <div className="buttons"><button disabled={!!busy || !m.key} onClick={() => test(m.name)}>{busy === 'test' + m.name ? 'Asking…' : 'Test'}</button><button disabled={!!busy} onClick={() => { setError(null); setForm({ ...blank, name: m.name, address: m.address, model: m.model, known: true, remember: list.data.can_remember, time_limit: String(m.time_limit), thinking_off: m.thinking_off }) }}>Edit</button>
         {!m.default && <button disabled={!!busy} onClick={() => run('default', () => api('PUT', '/ai/default', { name: m.name }))}>Make default</button>}
         <button disabled={!!busy} onClick={() => { if (confirm(`Remove ${m.name} and its key?`)) run('remove', () => api('DELETE', `/ai/models/${encodeURIComponent(m.name)}`)) }}>Remove</button></div>
       {t && ('error' in t ? <Failure error={t.error} /> : <p className="hint" role="status">It answered in {(t.ms / 1000).toFixed(1)} s{t.model ? ` as ${t.model}` : ''}: “{t.reply}”</p>)}
@@ -41,6 +42,11 @@ export function AiModels() {
       <input id="ai-address" value={form.address} onChange={e => set({ address: e.target.value })} required placeholder="https://host/v1" spellCheck={false} />
       <label htmlFor="ai-model">Model</label>
       <input id="ai-model" value={form.model} onChange={e => set({ model: e.target.value })} required maxLength={200} placeholder="The model's name at that service" spellCheck={false} />
+      <label htmlFor="ai-limit">Time limit in minutes</label>
+      <input id="ai-limit" type="number" min={1} max={60} step={1} required value={form.time_limit} onChange={e => set({ time_limit: e.target.value })} />
+      <p className="hint">The longest one request may take, from sending it until the answer ends, from 1 to 60. A slow model that thinks before it answers may need more than 10.</p>
+      <label className="check"><input type="checkbox" checked={form.thinking_off} onChange={e => set({ thinking_off: e.target.checked })} /> Turn off thinking</label>
+      <p className="hint">For models such as Qwen3 that think before they answer: asks for the answer straight away, which can be much faster. If the service does not accept it, untick it.</p>
       <label htmlFor="ai-key">API key</label>
       <input id="ai-key" type="password" value={form.key} onChange={e => set({ key: e.target.value })} autoComplete="off" placeholder={form.known ? 'Leave empty to keep the current one' : ''} />
       {form.known && <p className="hint">If you change the address, enter the key again: a saved key is never sent to a new address.</p>}
@@ -55,10 +61,10 @@ export function AiModels() {
 
 interface Finding { id: number; path: string; line: number | null; inline: number; shown: number | null; category: string | null; severity: 'high' | 'medium' | 'low'; title: string; body: string; state: 'open' | 'drafted' | 'dismissed' }
 interface Cover { path: string; state: 'reviewed' | 'partly' | 'not_covered' | 'skipped'; reason: string | null; parts: number[] }
-interface Task { seq: number; status: string; received: number; error: string | null; files: string[] }
+interface Task { seq: number; status: string; started_at: string | null; received: number; thinking: number; error: string | null; files: string[] }
 type Status = 'QUEUED' | 'PLANNING' | 'COLLECTING_CONTEXT' | 'REVIEWING' | 'VERIFYING' | 'COMPLETED' | 'PARTIAL' | 'FAILED' | 'CANCELLED' | 'INTERRUPTED'
 interface RunBrief { id: number; status: Status; name: string; model: string; profile: string; created_at: string; findings: number; open: number }
-interface FullRun extends Omit<RunBrief, 'findings'> { address: string; head_sha: string; prompt_version: string; summary: string; coverage: Cover[]; error: string | null; tasks: Task[]; findings: Finding[]; usage: { input: number | null; output: number | null } }
+interface FullRun extends Omit<RunBrief, 'findings'> { address: string; head_sha: string; prompt_version: string; summary: string; coverage: Cover[]; budget: { time_limit?: number }; error: string | null; tasks: Task[]; findings: Finding[]; usage: { input: number | null; output: number | null } }
 const ACTIVE: Status[] = ['QUEUED', 'PLANNING', 'COLLECTING_CONTEXT', 'REVIEWING', 'VERIFYING']
 const LABEL: Record<Status, string> = { QUEUED: 'Waiting', PLANNING: 'Preparing', COLLECTING_CONTEXT: 'Collecting context', REVIEWING: 'Reviewing', VERIFYING: 'Checking findings', COMPLETED: 'Completed', PARTIAL: 'Partly completed', FAILED: 'Failed', CANCELLED: 'Cancelled', INTERRUPTED: 'Interrupted' }
 
@@ -73,6 +79,8 @@ export function AiReview({ rev, jump }: { rev: Revision; jump: (path: string, at
   const r = run.data, active = !!r && ACTIVE.includes(r.status)
   const [wasActive, setWasActive] = useState(false)
   if (active !== wasActive) { setWasActive(active); if (!active) client.invalidateQueries({ queryKey: ['ai-runs', rev.id] }) }
+  const [now, setNow] = useState(Date.now)
+  useEffect(() => { if (!active) return; const t = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(t) }, [active])  // the time waited goes on while nothing arrives
   const usable = (models.data?.models ?? []).filter(m => m.key), model = usable.find(m => m.name === chosen) ?? usable.find(m => m.default) ?? usable[0]
   const ask = async () => {
     setError(null)
@@ -88,7 +96,8 @@ export function AiReview({ rev, jump }: { rev: Revision; jump: (path: string, at
   if (!models.data || !runs.data) return <div className="scroll list"><Busy>Loading…</Busy></div>
   const all = runs.data.runs, open = r?.findings.filter(f => f.state === 'open') ?? [], done = r?.findings.filter(f => f.state !== 'open') ?? []
   const missing = r?.coverage.filter(c => c.state !== 'reviewed') ?? [], reviewed = r ? r.coverage.length - missing.length : 0
-  const part = r?.tasks.find(t => t.status === 'RUNNING')
+  const part = r?.tasks.find(t => t.status === 'RUNNING'), waited = part?.started_at ? Math.max(0, Math.floor((now - Date.parse(part.started_at)) / 1000)) : 0
+  const doing = !part ? '' : part.received ? `receiving the answer… ${part.received.toLocaleString()} characters` : part.thinking ? `thinking… ${part.thinking.toLocaleString()} characters` : 'waiting for the model…'
   return <div className="scroll list">
     {!model ? <p className="hint">Add a model and its key in <a href="#/settings/ai">Settings</a> first.</p> : <>
       <div className="listbar">{usable.length > 1 && <select aria-label="Model" value={model.name} onChange={e => setChosen(e.target.value)}>{usable.map(m => <option key={m.name}>{m.name}</option>)}</select>}
@@ -99,7 +108,7 @@ export function AiReview({ rev, jump }: { rev: Revision; jump: (path: string, at
       {all.map((x, i) => <option key={x.id} value={x.id}>{i === 0 ? 'Latest' : `#${all.length - i}`} · {LABEL[x.status]} · {x.name} · {when(x.created_at)}</option>)}</select></label>}
     {run.error && <Failure error={run.error} />}
     {r && <>
-      <p className="hint" role="status">{LABEL[r.status]}{active && part ? ` part ${part.seq} of ${r.tasks.length}${part.received ? `, receiving the answer (${part.received.toLocaleString()} characters)` : ', waiting for the model'}…` : active ? '…' : ''}
+      <p className="hint" role="status">{LABEL[r.status]}{active && part ? ` part ${part.seq} of ${r.tasks.length}, ${doing} · ${waited < 60 ? `${waited} s` : `${Math.floor(waited / 60)} min`}${r.budget.time_limit ? ` of ${r.budget.time_limit} min` : ''}` : active ? '…' : ''}
         {' '}· {r.name} ({r.model}) · {when(r.created_at)}{r.usage.input !== null && !active ? ` · ${r.usage.input.toLocaleString()} + ${(r.usage.output ?? 0).toLocaleString()} tokens` : ''}</p>
       {active && <div className="buttons"><button onClick={cancel}>Cancel</button></div>}
       {r.error && <p className={r.status === 'PARTIAL' ? 'notice' : 'notice bad'}>{r.error}</p>}

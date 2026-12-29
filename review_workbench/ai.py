@@ -6,13 +6,14 @@ import json
 import re
 import socket
 import ssl
-import time
+import threading
 import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
 
-MAX_INPUT, MAX_OUTPUT, DEADLINE = 2_000_000, 4 << 20, 600  # characters sent, bytes received, seconds for one answer
+MAX_INPUT, MAX_OUTPUT = 2_000_000, 4 << 20  # characters sent; bytes received in one answer, thinking included, so a model that never stops thinking is stopped too
+LIMIT, TEST_LIMIT = 600, 120  # seconds one request may take, from sending it until its answer ends: by default (each model has its own), and at most for a connection test
 MESSAGES = {
     "bad_address": "Enter the full address, such as https://host/v1 (http works too), without a user name or query.",
     "no_key": "Enter the API key for this model in Settings.",
@@ -28,21 +29,84 @@ MESSAGES = {
     "not_understood": "The answer was not in the expected format. Is this an OpenAI-compatible address?",
     "too_large": "The answer was too large and was stopped.",
     "timeout": "The model took too long to answer.",
+    "thinking_refused": "The model service does not accept the option that turns off thinking. Untick “Turn off thinking” for this model in Settings.",
     "cut_short": "The answer stopped before it was complete.",
     "not_a_review": "The answer could not be read as a review. Try again, or try another model.",
 }
 
 
 class AIError(Exception):
-    def __init__(self, code, status=None, detail=None):
+    def __init__(self, code, status=None, detail=None, note=None):
         super().__init__(code)
         self.code, self.status, self.detail = code, status, detail
-        self.message = MESSAGES[code] + (f" It said: {detail}" if detail else "")
+        self.message = MESSAGES[code] + (f" {note}" if note else "") + (f" It said: {detail}" if detail else "")
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *args, **kwargs):
         return None  # following one could send the key to another server
+
+
+def _shut(sock):
+    try:
+        sock.shutdown(socket.SHUT_RDWR)
+    except OSError:
+        pass
+
+
+class _Call:
+    """The connection of one request, which another thread can end at any moment: at the time limit, or to cancel, also while the request is still
+    waiting for the model to start answering. Ending it shuts the socket down, so a read that is waiting returns at once."""
+
+    def __init__(self, seconds):
+        self._lock, self._sock, self.ended = threading.Lock(), None, None  # ended: "late" or "closed"
+        self._timer = threading.Timer(seconds, self.end, ("late",))
+        self._timer.daemon = True
+        self._timer.start()
+
+    def attach(self, sock):
+        """Called with each connection as soon as it is made. A copy of the socket is kept: it stays valid when TLS takes the socket over."""
+        with self._lock:
+            if self._sock:
+                self._sock.close()
+            self._sock = sock.dup()
+            if self.ended:
+                _shut(self._sock)
+        return sock
+
+    def end(self, why="closed"):
+        with self._lock:
+            self.ended = self.ended or why
+            if self._sock:
+                _shut(self._sock)
+        self._timer.cancel()
+
+    def finish(self):
+        self._timer.cancel()
+        with self._lock:
+            if self._sock:
+                self._sock.close()
+                self._sock = None
+
+
+class _Tracked:
+    """Hands each new connection of a request to the request's _Call."""
+
+    def do_open(self, http_class, req, **kwargs):
+        def connection(*a, **k):
+            h = http_class(*a, **k)
+            make = h._create_connection
+            h._create_connection = lambda *a, **k: req.call.attach(make(*a, **k))
+            return h
+        return super().do_open(connection, req, **kwargs)
+
+
+class _HTTP(_Tracked, urllib.request.HTTPHandler):
+    pass
+
+
+class _HTTPS(_Tracked, urllib.request.HTTPSHandler):
+    pass
 
 
 def check_address(url):
@@ -63,29 +127,28 @@ class Reply:
 
 
 class Stream:
-    """Pieces of one answer as they arrive. Iterate to the end, or call close() to stop the model early. The whole answer is in reply."""
+    """Pieces of one answer as they arrive. The request is sent when iteration starts; iterate to the end, or call close() to stop it at any moment.
+    The whole answer is in reply. What a thinking model reasons before answering is not part of the answer and is not kept: it is counted in
+    `thinking`, and each piece of it yields an empty piece, so that the reader can show that the model is working."""
 
-    def __init__(self, response, clean):
-        self._r, self._clean, self.reply, self._until = response, clean, Reply(), time.monotonic() + DEADLINE
+    def __init__(self, gateway, body):
+        self._g, self._body, self._call, self._r, self.reply, self.thinking = gateway, body, _Call(gateway.limit), None, Reply(), 0
 
     def close(self):
-        """Safe to call from another thread: it also ends a read that is waiting for the model."""
-        try:
-            self._r.fp.raw._sock.shutdown(socket.SHUT_RDWR)
-        except (AttributeError, OSError):
-            pass
-        self._r.close()
+        """Safe to call from another thread: it also ends a request that is waiting for the model."""
+        self._call.end()
 
     def __iter__(self):
-        done, size = False, 0
+        done, size, call = False, 0, self._call
         try:
+            if call.ended:  # closed before it was sent
+                raise AIError("cut_short")
+            self._r = self._g._ask(self._body, call)
             if "json" in (self._r.headers.get("Content-Type") or ""):  # a service that ignores the request to stream
                 self.reply = _whole(self._r.read(MAX_OUTPUT + 1))
                 yield self.reply.text
                 return
             for raw in self._r:
-                if time.monotonic() > self._until:
-                    raise AIError("timeout")
                 if not raw.startswith(b"data:") or (data := raw[5:].strip()) == b"":
                     continue
                 if data == b"[DONE]":
@@ -93,27 +156,32 @@ class Stream:
                     break
                 chunk = json.loads(data)
                 if chunk.get("error"):
-                    raise AIError("http_error", detail=self._clean(chunk["error"]))
+                    raise AIError("http_error", detail=self._g._clean(chunk["error"]))
                 _usage(self.reply, chunk)
                 for choice in chunk.get("choices") or []:
-                    piece = (choice.get("delta") or {}).get("content") or ""
+                    delta = choice.get("delta") or {}
+                    piece = delta.get("content") or ""
+                    thoughts = [v for k, v in delta.items() if k not in ("role", "content") and isinstance(v, str)]  # reasoning_content, reasoning, or however a service names it
                     self.reply.finish = choice.get("finish_reason") or self.reply.finish
-                    size += len(piece.encode())
+                    size += len(piece.encode()) + sum(len(t.encode()) for t in thoughts)
                     if size > MAX_OUTPUT:
                         raise AIError("too_large")
-                    if piece:
-                        self.reply.text += piece
+                    self.thinking += sum(map(len, thoughts))
+                    self.reply.text += piece
+                    if piece or any(thoughts):
                         yield piece
             if not (done or self.reply.finish):
                 raise AIError("cut_short")
-        except TimeoutError:
-            raise AIError("timeout") from None
-        except (OSError, http.client.HTTPException):
-            raise AIError("cut_short") from None
-        except (ValueError, AttributeError, TypeError):
-            raise AIError("not_understood") from None
+        except (AIError, OSError, http.client.HTTPException, ValueError, AttributeError, TypeError) as e:  # timeouts are OSErrors too
+            if call.ended == "late":
+                raise self._g._late() from None
+            if isinstance(e, AIError):
+                raise
+            raise (self._g._late() if isinstance(e, TimeoutError) else AIError("cut_short") if isinstance(e, (OSError, http.client.HTTPException)) else AIError("not_understood")) from None
         finally:
-            self.close()
+            call.finish()
+            if self._r:
+                self._r.close()
 
 
 def _usage(reply, data):
@@ -140,13 +208,14 @@ def _whole(raw):
 
 
 class Gateway:
-    def __init__(self, address, key, model, ca_file=None, timeout=120):
-        self._url, self._key, self.model, self._timeout = check_address(address) + "/chat/completions", key, model, timeout
+    def __init__(self, address, key, model, ca_file=None, limit=LIMIT, thinking_off=False):
+        """limit: seconds one request may take, from sending it until its answer ends. thinking_off: ask the model to answer without thinking first."""
+        self._url, self._key, self.model, self.limit, self._thinking_off = check_address(address) + "/chat/completions", key, model, limit, thinking_off
         if not key:
             raise AIError("no_key")
-        https = urllib.request.HTTPSHandler(context=ssl.create_default_context(cafile=ca_file))
+        https = _HTTPS(context=ssl.create_default_context(cafile=ca_file))
         local = [urllib.request.ProxyHandler({})] if self._url.startswith("http://") else []  # this computer and internal http services are reached directly, not through a proxy
-        self._open = urllib.request.build_opener(_NoRedirect, https, *local).open
+        self._open = urllib.request.build_opener(_NoRedirect, _HTTP, https, *local).open
 
     def __repr__(self):
         return "Gateway(<redacted>)"
@@ -157,11 +226,19 @@ class Gateway:
         text = re.sub(r"[\x00-\x1f\x7f]+", " ", text if isinstance(text, str) else "").replace(self._key, "…")
         return re.sub(r"\b(sk|pk|key|gsk|xai)-[A-Za-z0-9_\-*.]{6,}|[A-Za-z0-9_\-*.]{40,}", "…", text).strip()[:300] or None
 
-    def _post(self, body):
+    def _late(self):
+        minutes = self.limit / 60
+        return AIError("timeout", note=f"It did not finish within {minutes:g} minute{'' if minutes == 1 else 's'}.")
+
+    def _stopped(self, call):
+        return self._late() if call.ended == "late" else AIError("cut_short")
+
+    def _post(self, body, call):
         request = urllib.request.Request(self._url, method="POST", data=json.dumps(body).encode(),
                                          headers={"Authorization": "Bearer " + self._key, "Content-Type": "application/json", "Accept": "application/json, text/event-stream", "User-Agent": "review-workbench"})
+        request.call = call
         try:
-            return self._open(request, timeout=self._timeout)
+            return self._open(request, timeout=self.limit)
         except urllib.error.HTTPError as e:
             try:
                 said = json.loads(e.read(65536))
@@ -177,20 +254,19 @@ class Gateway:
                 raise AIError("too_long", e.code) from None
             if 300 <= e.code < 400:
                 raise AIError("redirect_refused", e.code) from None
-            failure = AIError("not_found" if e.code == 404 else "rejected" if e.code < 500 else "http_error", e.code, self._clean(error))
             said = kind + str(error)
+            if e.code == 400 and "chat_template_kwargs" in body and "chat_template_kwargs" in said:  # not sent again without it: turning thinking off was the user's choice
+                raise AIError("thinking_refused", e.code, self._clean(error)) from None
+            failure = AIError("not_found" if e.code == 404 else "rejected" if e.code < 500 else "http_error", e.code, self._clean(error))
             failure.refused = "max_tokens" if e.code == 400 and "max_completion_tokens" in said else "stream_options" if e.code == 400 and "stream_options" in said else None
             raise failure from None
-        except urllib.error.URLError as e:
-            raise AIError("tls_error" if isinstance(e.reason, ssl.SSLError) else "timeout" if isinstance(e.reason, TimeoutError) else "unreachable") from None
-        except ssl.SSLError:
-            raise AIError("tls_error") from None
-        except TimeoutError:
-            raise AIError("timeout") from None
-        except (OSError, http.client.HTTPException):
-            raise AIError("unreachable") from None
+        except (OSError, http.client.HTTPException) as e:  # URLError, certificate errors and timeouts are OSErrors too
+            if call.ended:
+                raise self._stopped(call) from None
+            reason = e.reason if isinstance(e, urllib.error.URLError) else e
+            raise (AIError("tls_error") if isinstance(reason, ssl.SSLError) else self._late() if isinstance(reason, TimeoutError) else AIError("unreachable")) from None
 
-    def _ask(self, messages, max_tokens, json_output, stream):
+    def _body(self, messages, max_tokens, json_output, stream):
         ok = isinstance(messages, list) and messages and all(isinstance(m, dict) and m.get("role") in ("system", "user", "assistant") and isinstance(m.get("content"), str) and set(m) == {"role", "content"} for m in messages)
         if not ok or type(max_tokens) is not int or not 1 <= max_tokens <= 100_000:
             raise ValueError("invalid request to a model")
@@ -199,9 +275,14 @@ class Gateway:
         body = {"model": self.model, "messages": messages, "stream": stream, "max_tokens": max_tokens, **({"response_format": {"type": "json_object"}} if json_output else {})}
         if stream:
             body["stream_options"] = {"include_usage": True}  # otherwise a stream does not say how many tokens it used
+        if self._thinking_off:
+            body["chat_template_kwargs"] = {"enable_thinking": False}  # understood by Qwen3 and similar models served through vLLM or SGLang
+        return body
+
+    def _ask(self, body, call):
         for _ in range(3):
             try:
-                return self._post(body)
+                return self._post(body, call)
             except AIError as e:  # a refused request produced nothing, so asking again without the refused option costs nothing
                 if getattr(e, "refused", None) == "max_tokens" and "max_tokens" in body:  # newer models name the limit differently
                     body["max_completion_tokens"] = body.pop("max_tokens")
@@ -213,14 +294,18 @@ class Gateway:
 
     def complete(self, messages, max_tokens=4096, json_output=False):
         """One whole answer."""
+        body, call = self._body(messages, max_tokens, json_output, False), _Call(self.limit)
         try:
-            with self._ask(messages, max_tokens, json_output, False) as r:
-                return _whole(r.read(MAX_OUTPUT + 1))
-        except TimeoutError:
-            raise AIError("timeout") from None
-        except (OSError, http.client.HTTPException):
-            raise AIError("cut_short") from None
+            with self._ask(body, call) as r:
+                raw = r.read(MAX_OUTPUT + 1)
+            if call.ended:
+                raise self._stopped(call)
+            return _whole(raw)
+        except (OSError, http.client.HTTPException) as e:
+            raise self._late() if call.ended == "late" or isinstance(e, TimeoutError) else AIError("cut_short") from None
+        finally:
+            call.finish()
 
     def stream(self, messages, max_tokens=4096, json_output=False):
         """The answer piece by piece: see Stream."""
-        return Stream(self._ask(messages, max_tokens, json_output, True), self._clean)
+        return Stream(self, self._body(messages, max_tokens, json_output, True))

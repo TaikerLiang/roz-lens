@@ -7,7 +7,6 @@ import re
 from dataclasses import dataclass, field
 
 CONTEXT, MAX_FINDINGS = 3, 50  # lines around a change, findings kept from one answer
-READ_TIMEOUT = 300  # seconds a review may wait for the next bytes of an answer: models may think silently before answering
 CATEGORIES = ("correctness", "security", "concurrency", "transactions", "error-handling", "data-integrity", "api-compatibility", "performance", "resources", "tests", "other")
 INSTRUCTIONS = """You are reviewing the changes of a merge request for an experienced developer.
 
