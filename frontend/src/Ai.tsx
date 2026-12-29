@@ -10,7 +10,7 @@ const blank = { name: '', address: '', model: '', key: '', remember: true, known
 
 /** The models that can be asked, each an OpenAI-compatible address with its own key. */
 export function AiModels() {
-  const client = useQueryClient(), list = useQuery({ queryKey: ['ai-models'], queryFn: () => get<{ can_remember: boolean; models: Model[] }>('/ai/models') })
+  const client = useQueryClient(), list = useQuery({ queryKey: ['ai-models'], queryFn: () => get<{ models: Model[] }>('/ai/models') })
   const [form, setForm] = useState<typeof blank | null>(null), [error, setError] = useState<unknown>(null), [busy, setBusy] = useState(''), [tested, setTested] = useState<Record<string, Tested | { error: unknown }>>({})
   const run = async (what: string, f: () => Promise<unknown>) => { setBusy(what); setError(null); try { await f(); await client.invalidateQueries({ queryKey: ['ai-models'] }) } catch (e) { setError(e) } finally { setBusy('') } }
   const submit = (e: FormEvent) => {
@@ -29,7 +29,7 @@ export function AiModels() {
       <div className="inline"><b>{m.name}</b>{m.default && <span className="tag">Default</span>}{m.thinking_off && <span className="tag">Thinking off</span>}<span className="grow" /><span className="hint">{m.key ? 'Key saved' : 'No key'}</span></div>
       <div className="hint mono">{m.model} at {m.address}</div>
       <div className="hint">Time limit: {m.time_limit} {m.time_limit === 1 ? 'minute' : 'minutes'} per request</div>
-      <div className="buttons"><button disabled={!!busy || !m.key} onClick={() => test(m.name)}>{busy === 'test' + m.name ? 'Asking…' : 'Test'}</button><button disabled={!!busy} onClick={() => { setError(null); setForm({ ...blank, name: m.name, address: m.address, model: m.model, known: true, remember: list.data.can_remember, time_limit: String(m.time_limit), thinking_off: m.thinking_off }) }}>Edit</button>
+      <div className="buttons"><button disabled={!!busy || !m.key} onClick={() => test(m.name)}>{busy === 'test' + m.name ? 'Asking…' : 'Test'}</button><button disabled={!!busy} onClick={() => { setError(null); setForm({ ...blank, name: m.name, address: m.address, model: m.model, known: true, time_limit: String(m.time_limit), thinking_off: m.thinking_off }) }}>Edit</button>
         {!m.default && <button disabled={!!busy} onClick={() => run('default', () => api('PUT', '/ai/default', { name: m.name }))}>Make default</button>}
         <button disabled={!!busy} onClick={() => { if (confirm(`Remove ${m.name} and its key?`)) run('remove', () => api('DELETE', `/ai/models/${encodeURIComponent(m.name)}`)) }}>Remove</button></div>
       {t && ('error' in t ? <Failure error={t.error} /> : <p className="hint" role="status">It answered in {(t.ms / 1000).toFixed(1)} s{t.model ? ` as ${t.model}` : ''}: “{t.reply}”</p>)}
@@ -50,11 +50,9 @@ export function AiModels() {
       <label htmlFor="ai-key">API key</label>
       <input id="ai-key" type="password" value={form.key} onChange={e => set({ key: e.target.value })} autoComplete="off" placeholder={form.known ? 'Leave empty to keep the current one' : ''} />
       {form.known && <p className="hint">If you change the address, enter the key again: a saved key is never sent to a new address.</p>}
-      {list.data.can_remember
-        ? <label className="check"><input type="checkbox" checked={form.remember} onChange={e => set({ remember: e.target.checked })} /> Remember the key in this computer’s secure credential store</label>
-        : <p className="hint">No secure credential store is available, so you will enter the key each time Roz Lens starts.</p>}
+      <label className="check"><input type="checkbox" checked={form.remember} onChange={e => set({ remember: e.target.checked })} /> Remember the key after Roz Lens stops, in secrets.json in the data folder (only your user account can read it)</label>
       <div className="buttons"><button className="primary" disabled={!!busy}>{busy === 'save' ? 'Saving…' : 'Save'}</button><button type="button" onClick={() => { setForm(null); setError(null) }}>Cancel</button></div>
-    </form> : <div className="buttons"><button disabled={list.data.models.length >= 20} onClick={() => { setError(null); setForm({ ...blank, remember: list.data.can_remember }) }}>Add a model</button></div>}
+    </form> : <div className="buttons"><button disabled={list.data.models.length >= 20} onClick={() => { setError(null); setForm(blank) }}>Add a model</button></div>}
     {!!error && <Failure error={error} />}
   </section>
 }

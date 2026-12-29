@@ -1,12 +1,19 @@
 """The local API answers only this app's own page: no other website, host name or origin."""
+import json
+import os
 import re
+import subprocess
+import sys
 from pathlib import Path
 
 import httpx
 import pytest
 from conftest import PROJECT
 
-from review_workbench import credentials
+from test_ai import KEY
+
+from review_workbench import credentials, maintenance
+from review_workbench.db import Database
 from review_workbench.demo import TOKEN
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -77,16 +84,42 @@ def test_errors_reveal_nothing(app, api, monkeypatch):
     assert r.status_code == 500 and r.json() == {"error": "internal", "message": "Something went wrong in Roz Lens."}
 
 
-def test_token_never_leaves_memory(app, api, rev, tmp_path, capfd):
-    for path in ("/api/status", "/api/recent", f"/api/revisions/{rev}", f"/api/revisions/{rev}/discussions", "/api/preferences"):
-        assert TOKEN not in api.get(path).text
+def test_secrets_are_only_in_secrets_json(app, api, rev, tmp_path, capfd):
+    """AD-27: a remembered key is in secrets.json (0600, in a 0700 folder) and nowhere else: not in the database, repositories, logs or a backup,
+    not in any answer and not in what is printed. The demo's GitLab token is never written anywhere."""
+    assert api.put("/api/ai/models/fast", json={"address": "https://models.example.invalid/v1", "model": "m", "key": KEY, "remember": True}).status_code == 204
+    for path in ("/api/status", "/api/recent", f"/api/revisions/{rev}", f"/api/revisions/{rev}/discussions", "/api/preferences", "/api/ai/models"):
+        text = api.get(path).text
+        assert TOKEN not in text and KEY not in text, path
     app.service.demo.overrides[f"/projects/{PROJECT}/merge_requests/42/discussions"] = 401
     assert TOKEN not in api.get(f"/api/revisions/{rev}/discussions").text
-    assert TOKEN not in repr(app.service.client()) + "".join(capfd.readouterr())
-    leaks = [p for p in (tmp_path / "home").rglob("*") if p.is_file() and TOKEN.encode() in p.read_bytes()]
-    assert leaks == []
-    home = tmp_path / "home/demo"
-    assert home.stat().st_mode & 0o77 == 0 and (home / "review.db").stat().st_mode & 0o77 == 0
+    home = tmp_path / "home"
+    maintenance.backup(home / "demo/review.db", home / "backup.db")
+    out = repr(app.service.client()) + repr(app.service.ai_keys) + "".join(capfd.readouterr())
+    assert TOKEN not in out and KEY not in out
+    assert [p for p in home.rglob("*") if p.is_file() and TOKEN.encode() in p.read_bytes()] == []
+    assert [p.relative_to(home) for p in home.rglob("*") if p.is_file() and KEY.encode() in p.read_bytes()] == [Path(credentials.SECRETS)]
+    assert json.loads((home / credentials.SECRETS).read_text()) == {"ai:fast": KEY}
+    assert (home / credentials.SECRETS).stat().st_mode & 0o777 == 0o600 and home.stat().st_mode & 0o777 == 0o700
+    assert (home / "demo").stat().st_mode & 0o77 == 0 and (home / "demo/review.db").stat().st_mode & 0o77 == 0
+
+
+def test_a_saved_key_survives_a_restart_and_an_unticked_one_does_not(tmp_path):
+    from review_workbench.__main__ import build
+    home = tmp_path / "home"
+    s = build(home, demo=True)
+    s.save_ai_model("kept", "https://models.example.invalid/v1", "m", KEY, remember=True)
+    s.save_ai_model("this-run", "https://models.example.invalid/v1", "m", KEY + "2", remember=False)
+    assert [m["key"] for m in s.ai_models()["models"]] == [True, True] and json.loads((home / credentials.SECRETS).read_text()) == {"ai:kept": KEY}
+    s.demo.close()
+    again = build(home, demo=True)
+    assert {m["name"]: m["key"] for m in again.ai_models()["models"]} == {"kept": True, "this-run": False}
+    again.save_ai_model("kept", "https://models.example.invalid/v1", "m", KEY, remember=False)  # unticked later: removed from the file
+    assert json.loads((home / credentials.SECRETS).read_text()) == {}
+    again.save_ai_model("kept", "https://models.example.invalid/v1", "m", KEY, remember=True)
+    again.delete_ai_model("kept")
+    assert json.loads((home / credentials.SECRETS).read_text()) == {}
+    again.demo.close()
 
 
 class Keyring:
@@ -94,36 +127,102 @@ class Keyring:
         self.kept, self.broken = {}, broken
 
     def set_password(self, s, u, p):
-        if self.broken:
-            raise RuntimeError("locked")
-        self.kept[s, u] = p
+        raise AssertionError("the keychain is never written")
 
     def get_password(self, s, u):
+        if self.broken:
+            raise RuntimeError("locked")
         return self.kept.get((s, u))
 
     def delete_password(self, s, u):
-        del self.kept[s, u]
+        raise AssertionError("the keychain is left as it is")
 
 
-def test_token_store():
-    ring = Keyring()
-    s = credentials.TokenStore(ring)
-    assert s.set("i", "tok", remember=False) is False and not ring.kept and s.get("i") == "tok"
-    assert s.set("i", "tok", remember=True) is True and credentials.TokenStore(ring).get("i") == "tok"
-    s.clear("i")
-    assert not ring.kept and s.get("i") is None
-    for store in (credentials.TokenStore(None), credentials.TokenStore(Keyring(broken=True))):
-        assert store.set("i", "tok", remember=True) is False and store.get("i") == "tok"  # memory only, and it says so
+def test_token_store(tmp_path):
+    path = tmp_path / "home" / credentials.SECRETS
+    path.parent.mkdir(mode=0o700)
+    s = credentials.TokenStore(path)
+    assert s.set("i", "tok", remember=False) is False and not path.exists() and s.get("i") == "tok"  # this run only
+    assert credentials.TokenStore(path).get("i") is None
+    assert s.set("i", "tok", remember=True) is True and credentials.TokenStore(path).get("i") == "tok" and path.stat().st_mode & 0o777 == 0o600
+    assert s.set("j", "other", remember=True) and json.loads(path.read_text()) == {"i": "tok", "j": "other"}
+    assert s.clear("i") and s.get("i") is None and json.loads(path.read_text()) == {"j": "other"}
+    memory = credentials.TokenStore()
+    assert memory.set("i", "tok", remember=True) is False and memory.get("i") == "tok" and memory.clear("i") and memory.get("i") is None
+    assert sorted(p.name for p in path.parent.iterdir()) == [credentials.SECRETS]  # no temporary file is left behind
 
 
-def test_stored_token_is_replaced_or_reported(app, api):
-    ring = Keyring()
-    app.service.tokens = credentials.TokenStore(ring)
-    ring.kept["review-workbench", "demo"] = "older-token"
-    assert api.put("/api/token", json={"token": TOKEN, "remember": False}).json() == {"saved": False} and not ring.kept
-    ring.kept["review-workbench", "demo"] = "older-token"
-    ring.delete_password = lambda s, u: 1 / 0
-    assert api.delete("/api/token").json()["error"] == "token_kept"
+def test_secrets_file_is_written_atomically_and_private_from_the_start(tmp_path, monkeypatch):
+    path = tmp_path / credentials.SECRETS
+    tmp_path.chmod(0o700)
+    credentials.TokenStore(path).set("i", "old", remember=True)
+    seen, replace = [], credentials.os.replace
+
+    def replacing(source, target):
+        seen.append(Path(source).stat().st_mode & 0o777)
+        return replace(source, target)
+    monkeypatch.setattr(credentials.os, "replace", replacing)
+    umask = os.umask(0)  # even with a permissive umask
+    try:
+        credentials.TokenStore(path).set("i", "new", remember=True)
+    finally:
+        os.umask(umask)
+    assert seen == [0o600] and path.stat().st_mode & 0o777 == 0o600
+    monkeypatch.setattr(credentials.os, "replace", lambda s, t: 1 / 0)  # a failure halfway leaves the old file whole
+    assert credentials.TokenStore(path).set("i", "newer", remember=True) is False
+    assert json.loads(path.read_text()) == {"i": "new"} and sorted(p.name for p in tmp_path.iterdir()) == [credentials.SECRETS]
+
+
+def test_changes_at_the_same_time_are_all_kept(tmp_path):
+    """The app and the demo can run side by side with one secrets.json: each change reads and writes under a lock, so none is lost."""
+    import threading
+    path = tmp_path / credentials.SECRETS
+    tmp_path.chmod(0o700)
+    stores = [credentials.TokenStore(path) for _ in range(8)]
+    threads = [threading.Thread(target=lambda s=s, i=i: [s.set(f"ai:{i}-{n}", "k", remember=True) for n in range(5)]) for i, s in enumerate(stores)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert len(json.loads(path.read_text())) == 40
+
+
+def test_open_permissions_are_tightened(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    path = home / credentials.SECRETS
+    path.write_text(json.dumps({"ai:x": KEY}))
+    home.chmod(0o755)
+    path.chmod(0o644)
+    assert credentials.tighten(path) is True and path.stat().st_mode & 0o777 == 0o600 and home.stat().st_mode & 0o777 == 0o700
+    assert credentials.tighten(path) is False
+    path.chmod(0o640)
+    home.chmod(0o750)
+    assert credentials.TokenStore(path).get("ai:x") == KEY and path.stat().st_mode & 0o777 == 0o600 and home.stat().st_mode & 0o777 == 0o700  # reading tightens too
+
+
+def test_an_unreadable_secrets_file_is_never_overwritten(tmp_path):
+    path = tmp_path / credentials.SECRETS
+    for broken in ("not json " + KEY, '["a list"]', '{"i": 1}'):
+        path.write_text(broken)
+        s = credentials.TokenStore(path)
+        assert s.get("i") is None and s.set("i", "tok", remember=True) is False and s.get("i") == "tok" and not s.clear("i")
+        assert path.read_text() == broken
+    with pytest.raises(ValueError) as e:
+        credentials._read(path)
+    assert KEY not in str(e.value)
+
+
+def test_stored_token_is_replaced_or_reported(app, api, tmp_path, monkeypatch):
+    path = tmp_path / "home" / credentials.SECRETS
+    app.service.tokens = credentials.TokenStore(path)
+    app.service.tokens.set("demo", "older-token", remember=True)
+    assert api.put("/api/token", json={"token": TOKEN, "remember": False}).json() == {"saved": False} and "older-token" not in path.read_text()
+    assert credentials.TokenStore(path).get("demo") is None and api.get("/api/status").json()["token"]
+    app.service.tokens.set("demo", "older-token", remember=True)
+    monkeypatch.setattr(credentials, "_write", lambda path, saved: 1 / 0)
+    r = api.delete("/api/token").json()
+    assert r["error"] == "token_kept" and "secrets.json" in r["message"] and "older-token" not in str(r)
 
 
 def test_only_named_secure_stores(monkeypatch):
@@ -132,26 +231,133 @@ def test_only_named_secure_stores(monkeypatch):
     assert {m for m, _ in credentials.SECURE} == {"keyring.backends.macOS", "keyring.backends.SecretService", "keyring.backends.kwallet"}
 
 
+def test_keychain_entries_are_copied_once(tmp_path):
+    """Upgrading from a version that used the system keychain: what is there is copied to secrets.json once; the keychain is not changed."""
+    from review_workbench.db import Database
+    home = tmp_path / "home"
+    (home / "demo").mkdir(parents=True)
+    db, demo = Database(home / "review.db"), Database(home / "demo/review.db")
+    with db.write() as c:
+        c.execute("INSERT INTO setting VALUES('gitlab', ?)", (json.dumps({"url": "https://gitlab.example.com", "ssh_host": "gitlab.example.com"}),))
+        c.execute("INSERT INTO ai_model(name, address, model, created_at) VALUES('fast', 'https://models.example.invalid/v1', 'm', 'now'), ('no key', 'https://models.example.invalid/v1', 'm', 'now')")
+    with demo.write() as c:
+        c.execute("INSERT INTO ai_model(name, address, model, created_at) VALUES('demo model', 'https://models.example.invalid/v1', 'm', 'now')")
+    ring = Keyring()
+    ring.kept = {("review-workbench", "https://gitlab.example.com"): TOKEN, ("review-workbench", "ai:fast"): KEY, ("review-workbench", "ai:demo model"): KEY + "d",
+                 ("other-app", "ai:fast"): "not ours"}
+    before, path = dict(ring.kept), home / credentials.SECRETS
+    assert credentials.copy_from_keychain(path, home, ring) == (3, 0)
+    assert json.loads(path.read_text()) == {"https://gitlab.example.com": TOKEN, "ai:fast": KEY, "ai:demo model": KEY + "d"} and ring.kept == before
+    assert path.stat().st_mode & 0o777 == 0o600
+    credentials.TokenStore(path).clear("ai:fast")  # forgotten after the copy: it does not come back
+    assert credentials.copy_from_keychain(path, home, ring) == (0, 0) and "ai:fast" not in json.loads(path.read_text())
+    path.write_text(json.dumps({"ai:fast": "entered since"}))  # a value already in the file is never replaced
+    assert credentials.copy_from_keychain(path, home, ring) == (0, 0) and json.loads(path.read_text()) == {"ai:fast": "entered since"}
+    path.unlink()  # deleting all saved secrets: the keychain's old entries do not come back
+    assert credentials.copy_from_keychain(path, home, ring) == (0, 0) and not path.exists()
+    (home / credentials.COPIED).unlink()
+    assert credentials.copy_from_keychain(path, home, Keyring(broken=True)) == (0, 4) and json.loads(path.read_text()) == {}
+    path.unlink(), (home / credentials.COPIED).unlink()
+    assert credentials.copy_from_keychain(path, home, None) == (0, 0) and json.loads(path.read_text()) == {}  # no keychain, as on Ubuntu
+    assert (home / credentials.COPIED).stat().st_mode & 0o777 == 0o600
+
+
+def test_keychain_copy_with_a_relative_home(tmp_path, monkeypatch):
+    """Regression (PR #30 review): `--home data` made the read-only database address fail, and the app did not start."""
+    from review_workbench.db import Database
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "data").mkdir()
+    with Database(tmp_path / "data/review.db").write() as c:
+        c.execute("INSERT INTO ai_model(name, address, model, created_at) VALUES('fast', 'https://models.example.invalid/v1', 'm', 'now')")
+    ring = Keyring()
+    ring.kept = {("review-workbench", "ai:fast"): KEY}
+    assert credentials.copy_from_keychain(Path("data") / credentials.SECRETS, Path("data"), ring) == (1, 0)
+    assert json.loads((tmp_path / "data" / credentials.SECRETS).read_text()) == {"ai:fast": KEY}
+
+
+def test_keychain_copy_waits_for_another_start(tmp_path):
+    """Regression (PR #30 review): the app and the demo starting together could both copy, and the later copy overwrote a key saved meanwhile."""
+    import fcntl
+    import threading
+    home = tmp_path / "home"
+    home.mkdir(mode=0o700)
+    path, ring, done = home / credentials.SECRETS, Keyring(), []
+    ring.kept = {("review-workbench", "ai:fast"): "from the keychain"}
+    folder = os.open(home, os.O_RDONLY)
+    fcntl.flock(folder, fcntl.LOCK_EX)  # the other start, in the middle of its copy
+    try:
+        copying = threading.Thread(target=lambda: done.append(credentials.copy_from_keychain(path, home, ring)))
+        copying.start()
+        copying.join(0.3)
+        assert copying.is_alive() and not path.exists()
+        path.write_text(json.dumps({"ai:new": "saved since"}))
+    finally:
+        os.close(folder)
+    copying.join(5)
+    assert done == [(0, 0)] and json.loads(path.read_text()) == {"ai:new": "saved since"}
+
+
 def test_setup_with_a_real_style_server(tmp_path, app):
-    """The non-demo path: address, token check, then repositories, with a fake credential store."""
+    """The non-demo path: address, token check, then repositories, with the token saved in a secrets file."""
     from review_workbench.db import Database
     from review_workbench.git import GitStore
     from review_workbench.service import AppError, Service
-    ring, demo = Keyring(), app.service.demo
-    s = Service(Database(tmp_path / "x.db"), GitStore(tmp_path / "g"), credentials.TokenStore(ring))
+    path, demo = tmp_path / credentials.SECRETS, app.service.demo
+    s = Service(Database(tmp_path / "x.db"), GitStore(tmp_path / "g"), credentials.TokenStore(path))
     with pytest.raises(AppError, match="Set the GitLab address first"):
         s.set_token("t" * 20, True)
     s.configure(demo.url, "gitlab.demo.example")
     demo.overrides["/personal_access_tokens/self"] = {"scopes": ["read_user"]}
     with pytest.raises(Exception, match="token_missing_scope"):
         s.set_token(TOKEN, True)
-    assert not ring.kept and not s.status()["token"]
+    assert not path.exists() and not s.status()["token"]
     del demo.overrides["/personal_access_tokens/self"]
     assert s.set_token(TOKEN, True) == {"saved": True} and s.add_repository(PROJECT)[0]["project"] == PROJECT
-    assert TOKEN.encode() not in (tmp_path / "x.db").read_bytes()
+    assert TOKEN.encode() not in (tmp_path / "x.db").read_bytes() and json.loads(path.read_text()) == {demo.url: TOKEN}
     s.configure(demo.url, "other.example")
     with pytest.raises(AppError, match="different host"):
         s.open_mr(PROJECT, 42)
+
+
+def run_main(home, *args):
+    """The command line with HOME set to a test folder, so that the real data folder is never seen."""
+    env = {**os.environ, "HOME": str(home)}
+    return subprocess.run([sys.executable, "-m", "review_workbench", *map(str, args)], cwd=ROOT, env=env, capture_output=True, text=True, timeout=60)
+
+
+def test_the_data_folder_is_renamed_once(tmp_path, capsys):
+    from review_workbench.__main__ import default_home
+    new, old = tmp_path / ".roz-lens", tmp_path / ".review-workbench"
+    assert default_home(new, old) == new and not new.exists() and not old.exists()  # a new installation: made later, by the app
+    (old / "demo").mkdir(parents=True)
+    (old / "review.db").write_text("drafts")
+    (old / credentials.SECRETS).write_text("{}")
+    assert default_home(new, old) == new and not old.exists() and (new / "review.db").read_text() == "drafts" and (new / "demo").is_dir()
+    assert capsys.readouterr().out.strip() == f"Moved {old} to {new}."
+    old.mkdir()
+    (old / "review.db").write_text("older")
+    assert default_home(new, old) == new and (old / "review.db").read_text() == "older" and (new / "review.db").read_text() == "drafts"  # both: the old one is left alone
+    assert "was left alone" in capsys.readouterr().out
+
+
+def test_the_data_folder_is_not_renamed_while_in_use(tmp_path):
+    from review_workbench.__main__ import default_home
+    new, old = tmp_path / ".roz-lens", tmp_path / ".review-workbench"
+    (old / "demo").mkdir(parents=True)
+    for running in (old, old / "demo"):
+        with maintenance.exclusive(running), pytest.raises(SystemExit, match="Stop it first"):
+            default_home(new, old)
+        assert old.is_dir() and not new.exists()
+
+
+def test_the_command_line_renames_only_the_default_folder(tmp_path):
+    old = tmp_path / ".review-workbench"
+    (old / "demo").mkdir(parents=True)
+    Database(old / "demo/review.db")
+    given = run_main(tmp_path, "--demo", "--home", old, "--backup", tmp_path / "a.db")
+    assert given.returncode == 0 and "Moved" not in given.stdout and old.is_dir() and not (tmp_path / ".roz-lens").exists()  # --home is used as given
+    default = run_main(tmp_path, "--demo", "--backup", tmp_path / "b.db")
+    assert default.returncode == 0 and "Moved" in default.stdout and not old.exists() and (tmp_path / ".roz-lens/demo/review.db").is_file()
 
 
 # --- what M1a must not contain -----------------------------------------------------------------------------------------

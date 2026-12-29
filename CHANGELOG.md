@@ -12,6 +12,10 @@ Notable changes to Roz Lens (called Review Workbench in 0.1.0), newest first. Nu
 ### Changed
 - Each model has its own time limit, 10 minutes unless you set 1 to 60 in Settings. It covers the whole request, from sending it until the answer ends, and replaces the fixed 10 minutes for an answer and 5 minutes of silence. Cancel now also stops a review that is still waiting for the model to start answering. The connection test waits at most 2 minutes (issue #22, AD-26).
 - `python -m review_workbench.evaluate run --live` uses the model's time limit and thinking setting, and records both in `run.json` (issue #22).
+- A token or model key you ask to remember is saved in `secrets.json` in the data folder, readable by your user account only, on every computer; the system keychain is no longer used. On a computer without a keychain it no longer has to be entered after every restart, and the evaluation command can use a saved key without showing it. Any program running as you can read the file (issue #25, AD-27, replacing AD-11).
+- The data folder is `~/.roz-lens`. `~/.review-workbench` is renamed the first time the app starts without `--home` (not while it is in use); if both exist, the old one is left alone.
+- Tokens and keys saved in the macOS Keychain by earlier versions are copied to `secrets.json` once and left in the keychain. The README says how to remove them there.
+- The evaluation cache is `~/.roz-lens-evals`. Rename `~/.review-workbench-evals` to it, or run `evals/fetch_public.py` again.
 
 ### Fixed
 - Brackets in the code were sometimes coloured, at random per side, although colouring is meant to be off.

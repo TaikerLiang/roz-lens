@@ -127,6 +127,42 @@ def test_a_live_run_needs_every_safeguard(tmp_path, monkeypatch, capsys):
     assert "Arm A: 8 cases, 9 requests" in capsys.readouterr().out
 
 
+def test_a_live_run_reads_the_key_from_secrets_json_and_never_prints_it(tmp_path, monkeypatch, capsys):
+    """Issue #25: the key the app saved is found under --home, so the run can be started without anyone seeing it. Stops at the address prompt."""
+    from test_ai import KEY
+
+    from review_workbench.credentials import SECRETS, TokenStore
+    from review_workbench.db import Database
+    home = tmp_path / "home"
+    home.mkdir(mode=0o700)
+    with Database(home / "review.db").write() as c:
+        c.execute("INSERT INTO ai_model(name, address, model, created_at) VALUES('m', 'https://models.example.invalid/v1', 'model-x', 'now')")
+    with pytest.raises(SystemExit, match="No key is saved for 'm'"):
+        evaluate._model(home, "m", None)
+    TokenStore(home / SECRETS).set("ai:m", KEY, remember=True)
+    gateway, m = evaluate._model(home, "m", None)
+    assert gateway._key == KEY and KEY not in repr(gateway) and m["model"] == "model-x"
+    asked = []
+    monkeypatch.setattr("builtins.input", lambda prompt: asked.append(prompt) or "not the address")
+    with pytest.raises(SystemExit, match="Not sent"):
+        evaluate.main(["run", "--split", "dev", "--cases", "py-clean-extract-subtotal", "--model", "m", "--max-requests", "2", "--live", "--home", str(home), "--out", str(tmp_path / "out")])
+    out = capsys.readouterr()
+    assert asked and "https://models.example.invalid/v1" in out.out and KEY not in out.out + out.err and not (tmp_path / "out").exists()
+    assert 'default=Path("~/.roz-lens")' in Path(evaluate.__file__).read_text() and evaluate.CACHE.name == ".roz-lens-evals"  # the app's data folder (AD-27)
+
+
+def test_a_demo_models_key_is_found_with_the_demo_folder_as_home(tmp_path):
+    """Regression (PR #30 review): a model saved in demo mode is in HOME/demo/review.db, its key in HOME/secrets.json."""
+    from test_ai import KEY
+
+    from review_workbench.__main__ import build
+    s = build(tmp_path / "home", demo=True)
+    s.save_ai_model("m", "https://models.example.invalid/v1", "model-x", KEY, remember=True)
+    s.demo.close()
+    gateway, m = evaluate._model(tmp_path / "home/demo", "m", None)
+    assert gateway._key == KEY and m["model"] == "model-x"
+
+
 def test_the_harness_cannot_write_anywhere_or_read_reference_comments():
     code = (ROOT / "review_workbench/evaluate.py").read_text().split('"""', 2)[2]
     assert not re.search(r"gitlab|WriteClient|send_draft|add_draft|urllib|http\.client|subprocess|reference|\bpush\b|github", code, re.I)

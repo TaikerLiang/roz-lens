@@ -16,7 +16,7 @@ import urllib.request
 from pathlib import Path
 
 MANIFEST = Path(__file__).parent / "public" / "prs.json"
-CACHE = Path.home() / ".review-workbench-evals"
+CACHE = Path.home() / ".roz-lens-evals"
 API, GIT = "api.github.com", "https://github.com/{repo}.git"
 SECRETS = ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN", "GIT_ASKPASS", "SSH_ASKPASS", "SSH_AUTH_SOCK")
 
