@@ -1,9 +1,12 @@
 """Language models, reached through the OpenAI-compatible chat completions API (FR-11). This is the only module that talks to a model.
 Whatever is in the messages leaves this computer, so callers decide what to send; nothing here reads code or GitLab by itself.
 The API key goes only to the configured address: redirects are refused. No content is ever logged."""
+import errno
 import http.client
 import json
+import os
 import re
+import select
 import socket
 import ssl
 import threading
@@ -64,8 +67,48 @@ class _Call:
         self._timer.daemon = True
         self._timer.start()
 
+    def _wait(self, done):
+        while not done():
+            if self.ended:
+                raise OSError("ended")
+
+    def connect(self, address, timeout, source_address=None, *rest):
+        """Like socket.create_connection, except that ending the call also stops a name still being looked up or a connection still being made."""
+        found = []
+
+        def look_up():
+            try:
+                found.append(socket.getaddrinfo(*address, 0, socket.SOCK_STREAM))
+            except OSError as e:
+                found.append(e)
+        lookup = threading.Thread(target=look_up, daemon=True)  # left to finish by itself if the call ends first
+        lookup.start()
+        self._wait(lambda: lookup.join(0.1) or not lookup.is_alive())
+        if isinstance(found[0], OSError):
+            raise found[0]
+        error = OSError("no address")
+        for family, kind, proto, _, addr in found[0]:
+            sock = socket.socket(family, kind, proto)
+            try:
+                if source_address:
+                    sock.bind(source_address)
+                sock.setblocking(False)
+                if sock.connect_ex(addr) not in (0, errno.EINPROGRESS, errno.EWOULDBLOCK):
+                    raise OSError("not connected")
+                self._wait(lambda: select.select([], [sock], [], 0.1)[1])
+                if code := sock.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR):
+                    raise OSError(code, os.strerror(code))
+                sock.settimeout(timeout)
+                return self.attach(sock)
+            except OSError as e:
+                sock.close()
+                error = e
+                if self.ended:
+                    break
+        raise error
+
     def attach(self, sock):
-        """Called with each connection as soon as it is made. A copy of the socket is kept: it stays valid when TLS takes the socket over."""
+        """Called with each connection once it is made. A copy of the socket is kept: it stays valid when TLS takes the socket over."""
         with self._lock:
             if self._sock:
                 self._sock.close()
@@ -95,8 +138,7 @@ class _Tracked:
     def do_open(self, http_class, req, **kwargs):
         def connection(*a, **k):
             h = http_class(*a, **k)
-            make = h._create_connection
-            h._create_connection = lambda *a, **k: req.call.attach(make(*a, **k))
+            h._create_connection = req.call.connect
             return h
         return super().do_open(connection, req, **kwargs)
 

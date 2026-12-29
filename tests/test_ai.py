@@ -660,3 +660,30 @@ def test_older_models_get_the_default_limit_with_thinking_on(tmp_path, monkeypat
     new = db.Database(tmp_path / "review.db")
     assert new.one("SELECT name, address, time_limit, thinking_off, allow_http FROM ai_model") == {"name": "fast", "address": "http://models.internal.example/v1", "time_limit": 10, "thinking_off": 0, "allow_http": 0}
     assert "thinking" in {r["name"] for r in new.all("PRAGMA table_info(ai_task)")}
+
+
+@pytest.mark.parametrize("stuck", ["name", "connection"])
+def test_the_limit_and_close_also_stop_a_connection_still_being_made(fake, monkeypatch, stuck):
+    """Regression (PR #27 review): a name lookup or a TCP connection that hung could be stopped neither by the limit nor by cancel."""
+    import types
+    release = threading.Event()
+    if stuck == "name":
+        real = ai.socket.getaddrinfo
+        monkeypatch.setattr(ai.socket, "getaddrinfo", lambda *a: (release.wait(10), real(*a))[1])
+    else:
+        monkeypatch.setattr(ai, "select", types.SimpleNamespace(select=lambda *a: (release.wait(a[3]), ([], [], []))[1]))  # the connection is never made
+    try:
+        started = time.monotonic()
+        with pytest.raises(ai.AIError) as e:
+            list(ai.Gateway(fake.address, KEY, "m", limit=0.6).stream(ASK))
+        assert e.value.code == "timeout" and 0.55 < time.monotonic() - started < 2
+        s, failed = ai.Gateway(fake.address, KEY, "m").stream(ASK), []
+        reader = threading.Thread(target=lambda: failed.append(pytest.raises(ai.AIError, list, s).value.code))
+        reader.start()
+        time.sleep(0.3)
+        started = time.monotonic()
+        s.close()
+        reader.join(3)
+        assert failed == ["cut_short"] and time.monotonic() - started < 1 and fake.requests == []
+    finally:
+        release.set()
