@@ -30,7 +30,13 @@ make run ARGS="--demo-new-revision"  # the same, after a colleague pushed a new 
 ```
 `make run` starts `./workbench`, which takes the same options directly: `./workbench --demo`.
 
-Open the address it prints. There is no password: anyone who can log in to this computer can open it too, so do not run it on a shared computer. Other websites and other computers cannot. Data is kept in `~/.review-workbench` (change with `--home`).
+Open the address it prints. There is no password: anyone who can log in to this computer can open it too, so do not run it on a shared computer. Other websites and other computers cannot. Data is kept in `~/.roz-lens` (change with `--home`). Earlier versions used `~/.review-workbench`: it is renamed the first time the app starts without `--home`, unless it is in use. If both folders exist, `~/.roz-lens` is used and the old one is left alone.
+
+### Saved tokens and keys
+A GitLab token or model API key you ask to remember is saved in `secrets.json` in the data folder, as plain text. The file can be read by your user account only (the file is 0600, the folder 0700; wider permissions are tightened), but any program you run can read it, and so can backups of your home folder made by other tools. Without the tick it is kept in memory until the app stops. It is never in the database, in `--backup` copies, in logs or on the page.
+
+- To delete one: **Forget token** in Settings, or remove the model, or enter the token or key again with the box unticked. To delete all: stop the app and delete `~/.roz-lens/secrets.json`.
+- Earlier versions kept them in the macOS Keychain (or the Linux Secret Service). They are copied to `secrets.json` once, the first time this version starts, and are left in the keychain, which is not used after that. To remove them there: in Keychain Access, delete the items named `review-workbench`, or run `security delete-generic-password -s review-workbench` until it reports that nothing was found; on Linux, `secret-tool clear service review-workbench`.
 
 ## Code navigation (optional, off by default)
 ```sh
@@ -49,7 +55,7 @@ With it on, in a Python or Java file: F12 or Ctrl/Cmd + click goes to the defini
 Settings → AI models (its own tab, next to GitLab). Add a model with a name of your own, the address of an OpenAI-compatible API (such as `https://host/v1`), the model's name at that service, and an API key. An `http://` address works too; the key and the code then cross the network unencrypted. Test sends one fixed sentence, and no code, to check that the three work together.
 
 - You can add several models, for example from different providers or through one internal gateway, and choose the default.
-- A key is kept in this computer's secure credential store, or in memory until the app stops. It is never written to a file or the database. If you change a model's address, enter its key again.
+- A key you ask to remember is saved in `secrets.json` in the data folder (see [Saved tokens and keys](#saved-tokens-and-keys)), otherwise kept in memory until the app stops. It is never written to the database. If you change a model's address, enter its key again.
 - Whatever a model is later asked to review is sent to its address. Add only services your company allows.
 
 ### Review by a model
@@ -63,7 +69,7 @@ In a merge request, open the **AI** tab on the right and press **Review this ver
 - If a line cannot be matched to GitLab's diff, the finding can only become a general draft.
 
 ### Measuring review quality
-`python -m review_workbench.evaluate` scores reviews against cases with known problems. It never contacts a model unless you run `run --live` with a request limit and confirm the address. See [AI_REVIEW_EVALUATION.md](AI_REVIEW_EVALUATION.md).
+`python -m review_workbench.evaluate` scores reviews against cases with known problems. It never contacts a model unless you run `run --live` with a request limit and confirm the address. It reads the model's key from `secrets.json` under `--home` and never prints it. See [AI_REVIEW_EVALUATION.md](AI_REVIEW_EVALUATION.md).
 
 ## Back up and clean up
 ```sh
@@ -71,7 +77,7 @@ In a merge request, open the **AI** tab on the right and press **Review this ver
 ./workbench --cleanup                        # shows which downloaded repositories could be deleted
 ./workbench --cleanup --older-than 60 --yes  # deletes them; stop the app first
 ```
-Cleanup only removes downloaded repositories. Drafts, viewed marks and settings are never removed, and a repository with drafts written on it is kept. To restore a backup, stop the app and copy the file to `~/.review-workbench/review.db`.
+Cleanup only removes downloaded repositories. Drafts, viewed marks and settings are never removed, and a repository with drafts written on it is kept. To restore a backup, stop the app and copy the file to `~/.roz-lens/review.db`.
 
 ## Test
 ```sh

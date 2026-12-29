@@ -36,7 +36,7 @@ commit_list = lru_cache(64)(git.commits)
 class Service:
     def __init__(self, db, store, tokens, ca_file=None, demo=None, navigator=None, ai_keys=None):
         self.db, self.store, self.tokens, self.ca_file, self.demo, self.navigator = db, store, tokens, ca_file, demo, navigator
-        self.ai_keys = ai_keys or tokens  # API keys for models: the same kind of store as the GitLab token, never a file
+        self.ai_keys = ai_keys or tokens  # API keys for models: the same kind of store as the GitLab token, secrets.json or memory
         self.reviewer = reviewer.Reviewer(db, self._review_changes, self._gateway_checked)
         self._scopes, self._diffs, self._lock = {}, {}, threading.Lock()  # what GitLab confirmed about each token
         with db.write() as c:  # a comment that was being sent when the app stopped may or may not have arrived
@@ -63,7 +63,7 @@ class Service:
     def status(self):
         g = self.setting("gitlab") or {}
         return dict(demo=bool(self.demo), url=self.demo.public_url if self.demo else g.get("url"), ssh_host=g.get("ssh_host"),
-                    token=bool(self.instance and self.tokens.get(self.instance)), can_remember=self.tokens.can_remember)
+                    token=bool(self.instance and self.tokens.get(self.instance)))
 
     def configure(self, url, ssh_host):
         if self.demo:
@@ -88,7 +88,7 @@ class Service:
 
     def forget_token(self):
         if not self.tokens.clear(self.instance):
-            raise AppError(500, "token_kept", "The stored token could not be removed. Delete the “review-workbench” entry in your computer's credential store.")
+            raise AppError(500, "token_kept", "The saved token could not be removed. Stop Roz Lens and delete its line in secrets.json in the data folder.")
 
     def client(self, write=False):
         token = self.instance and self.tokens.get(self.instance)
@@ -329,7 +329,7 @@ class Service:
     # --- models ----------------------------------------------------------------------------------------------------
     def ai_models(self):
         default = self.setting("ai_default")
-        return dict(can_remember=self.ai_keys.can_remember, models=[dict(name=m["name"], address=m["address"], model=m["model"], key=bool(self.ai_keys.get("ai:" + m["name"])), default=m["name"] == default)
+        return dict(models=[dict(name=m["name"], address=m["address"], model=m["model"], key=bool(self.ai_keys.get("ai:" + m["name"])), default=m["name"] == default)
                                                                      for m in self.db.all("SELECT name, address, model FROM ai_model ORDER BY name COLLATE NOCASE")])
 
     def save_ai_model(self, name, address, model, key, remember):
@@ -350,7 +350,7 @@ class Service:
 
     def forget_ai_key(self, name):
         if not self.ai_keys.clear("ai:" + name):
-            raise AppError(500, "key_kept", "The stored key could not be removed. Delete the “review-workbench” entry in your computer's credential store.")
+            raise AppError(500, "key_kept", "The saved key could not be removed. Stop Roz Lens and delete its line in secrets.json in the data folder.")
 
     def delete_ai_model(self, name):
         self.forget_ai_key(name)

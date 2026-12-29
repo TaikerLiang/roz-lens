@@ -1,7 +1,14 @@
-"""Token storage: the operating system's secure store, or memory. There is deliberately no file-based option (AD-11)."""
+"""Tokens and API keys: saved in secrets.json in the data folder, readable by this user only, or held in memory for this run.
+Owner decision 2026-12-29 (AD-27, issue #25), replacing AD-11: any person or program running as this user can read the file."""
+import fcntl
 import importlib
+import json
+import os
+import sqlite3
+import tempfile
 
-SERVICE = "review-workbench"
+SECRETS = "secrets.json"
+SERVICE = "review-workbench"  # the system keychain entries of earlier versions, read once by copy_from_keychain
 # Named backends only. keyring's own selection can be configured to use plaintext files, so it is never used.
 SECURE = (("keyring.backends.macOS", "Keyring"), ("keyring.backends.SecretService", "Keyring"), ("keyring.backends.kwallet", "DBusKeyring"))
 
@@ -17,46 +24,125 @@ def secure_backend():
     return None
 
 
+def tighten(path):
+    """Makes the secrets file and its folder private to this user (0600 and 0700) if they were not. Returns True if the file was open to others."""
+    if path.parent.exists() and path.parent.stat().st_mode & 0o077:
+        os.chmod(path.parent, 0o700)
+    if path.exists() and path.stat().st_mode & 0o077:
+        os.chmod(path, 0o600)
+        return True
+    return False
+
+
+def _read(path):
+    tighten(path)
+    try:
+        saved = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    if not (isinstance(saved, dict) and all(isinstance(v, str) for v in saved.values())):
+        raise ValueError(f"{path} is not a file of saved tokens")  # never its contents
+    return saved
+
+
+def _write(path, saved):
+    """Atomically: a new file, private from the start, replaces the old one."""
+    tighten(path)
+    fd, temporary = tempfile.mkstemp(dir=path.parent, prefix=".secrets-")  # mode 0600
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(saved, f, indent=1)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(temporary, path)
+    except BaseException:
+        os.unlink(temporary)
+        raise
+
+
 class TokenStore:
-    def __init__(self, backend):
-        self._backend, self._memory = backend, {}
+    def __init__(self, path=None):
+        """path: the secrets file. Without one, everything is held in memory (the demo's synthetic GitLab token)."""
+        self._path, self._memory = path, {}
 
-    @property
-    def can_remember(self):
-        return self._backend is not None
-
-    def get(self, instance):
-        if instance in self._memory:
-            return self._memory[instance]
+    def get(self, name):
+        if name in self._memory:
+            return self._memory[name]
         try:
-            token = self._backend and self._backend.get_password(SERVICE, instance)
-        except Exception:  # locked or unavailable: ask the user again
-            token = None
-        if token:
-            self._memory[instance] = token
-        return token
+            secret = self._path and _read(self._path).get(name)
+        except Exception:  # unreadable: ask the user again
+            secret = None
+        if secret:
+            self._memory[name] = secret
+        return secret
 
-    def set(self, instance, token, remember):
-        """Returns True if the token was stored securely, False if it is held in memory only."""
-        self._memory[instance] = token
-        if not (remember and self._backend):
+    def set(self, name, secret, remember):
+        """Returns True if it was saved in the file, False if it is held in memory only."""
+        self._memory[name] = secret
+        if not (remember and self._path):
             return False
         try:
-            self._backend.set_password(SERVICE, instance, token)
+            self._update(name, secret)
             return True
         except Exception:
             return False
 
-    def clear(self, instance):
-        """Returns False if a stored token is still there."""
-        self._memory.pop(instance, None)
+    def clear(self, name):
+        """Returns False if a saved one is still there."""
+        self._memory.pop(name, None)
         try:
-            stored = self._backend and self._backend.get_password(SERVICE, instance)
-        except Exception:
-            return True
-        try:
-            if stored:
-                self._backend.delete_password(SERVICE, instance)
+            self._path and self._update(name, None)
             return True
         except Exception:
             return False
+
+    def _update(self, name, secret):
+        folder = os.open(self._path.parent, os.O_RDONLY)
+        try:
+            fcntl.flock(folder, fcntl.LOCK_EX)  # one change at a time, also between the app and the demo running side by side
+            saved = _read(self._path)
+            if saved.get(name) == secret:
+                return
+            if secret is None:
+                del saved[name]
+            else:
+                saved[name] = secret
+            _write(self._path, saved)
+        finally:
+            os.close(folder)
+
+
+def keychain_names(home):
+    """The names earlier versions used in the system keychain: the GitLab address and each model, in the app's and the demo's database."""
+    names = []
+    for db in (home / "review.db", home / "demo" / "review.db"):
+        if not db.exists():
+            continue
+        c = sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)
+        try:
+            gitlab = c.execute("SELECT value FROM setting WHERE key='gitlab'").fetchone()
+            names += [json.loads(gitlab[0])["url"]] if gitlab else []
+            names += ["ai:" + name for name, in c.execute("SELECT name FROM ai_model")]
+        except sqlite3.Error:
+            pass
+        finally:
+            c.close()
+    return names
+
+
+def copy_from_keychain(path, home, backend):
+    """Once, while secrets.json does not exist yet: copies what earlier versions saved in the system keychain. The keychain is left as it is
+    and is not used afterwards. Returns how many were copied and how many could not be read."""
+    if path.exists():
+        return 0, 0
+    found, failed = {}, 0
+    for name in keychain_names(home) if backend else ():
+        try:
+            secret = backend.get_password(SERVICE, name)
+        except Exception:  # locked or refused
+            failed += 1
+            continue
+        if secret:
+            found[name] = secret
+    _write(path, found)
+    return len(found), failed

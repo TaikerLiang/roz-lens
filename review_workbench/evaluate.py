@@ -31,7 +31,7 @@ from . import ai, git, review
 from .diffmap import FileDiff, Unverified
 
 EVALS = Path(__file__).resolve().parent.parent / "evals"
-CACHE = Path.home() / ".review-workbench-evals"
+CACHE = Path.home() / ".roz-lens-evals"
 SPLITS = ("dev", "eval", "public")
 TOLERANCE = 3  # lines around an expected location that still count as the same place
 ARMS = {"A": dict(profile="quick", description="Diff-only baseline: changed lines with 3 lines around them, instructions diff-1, no verification.")}
@@ -344,12 +344,15 @@ def preflight(plans, prof, repeat, price_input=None, price_output=None):
 
 # --- command line ---------------------------------------------------------------------------------------------------------------
 def _model(home, name, ca_file):
-    from .credentials import TokenStore, secure_backend
+    from .credentials import SECRETS, TokenStore
     from .db import Database
     m = Database(home / "review.db").one("SELECT name, address, model FROM ai_model WHERE name=?", name)
     if not m:
         raise SystemExit(f"There is no model called {name!r} in {home}. Add it in the app's Settings.")
-    return ai.Gateway(m["address"], TokenStore(secure_backend()).get("ai:" + name), m["model"], ca_file, review.READ_TIMEOUT), m
+    key = TokenStore(home / SECRETS).get("ai:" + name)  # never printed
+    if not key:
+        raise SystemExit(f"No key is saved for {name!r} in {home / SECRETS}. Enter it in the app's Settings with “Remember the key” ticked.")
+    return ai.Gateway(m["address"], key, m["model"], ca_file, review.READ_TIMEOUT), m
 
 
 def streamed(gateway):
@@ -377,7 +380,7 @@ def main(argv=None):
     r = sub.choices["run"]
     r.add_argument("--model", required=True, help="a model's name in the app's Settings")
     r.add_argument("--max-requests", type=int, required=True, help="refuse to start if the run would need more review requests than this, repeats included")
-    r.add_argument("--home", type=Path, default=Path("~/.review-workbench"))
+    r.add_argument("--home", type=Path, default=Path("~/.roz-lens"))
     r.add_argument("--ca-file")
     r.add_argument("--out", type=Path, default=EVALS / "results")
     r.add_argument("--live", action="store_true", help="required: this sends the cases' code to the model's address")

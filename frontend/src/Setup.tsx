@@ -5,7 +5,7 @@ import { Brand, Failure } from './ui'
 
 /** The GitLab connection. `first` is the first run, before anything else can be used. */
 function GitLab({ status, first, saved }: { status: Status; first: boolean; saved: () => void }) {
-  const [url, setUrl] = useState(status.url ?? ''), [ssh, setSsh] = useState(status.url && status.ssh_host !== new URL(status.url).hostname ? status.ssh_host ?? '' : ''), [token, setToken] = useState(''), [remember, setRemember] = useState(status.can_remember)
+  const [url, setUrl] = useState(status.url ?? ''), [ssh, setSsh] = useState(status.url && status.ssh_host !== new URL(status.url).hostname ? status.ssh_host ?? '' : ''), [token, setToken] = useState(''), [remember, setRemember] = useState(true)
   const [error, setError] = useState<unknown>(null), [busy, setBusy] = useState(false), [done, setDone] = useState('')
   const run = async (f: () => Promise<unknown>, then: string) => { setBusy(true); setError(null); setDone(''); try { await f(); setToken(''); setDone(then); saved() } catch (x) { setError(x) } finally { setBusy(false) } }
   const submit = (e: FormEvent) => { e.preventDefault(); run(async () => { await api('PUT', '/gitlab', { url, ssh_host: ssh }); if (token) await api('PUT', '/token', { token: token.trim(), remember }) }, 'Saved.') }
@@ -18,9 +18,7 @@ function GitLab({ status, first, saved }: { status: Status; first: boolean; save
     <label htmlFor="token">Access token</label>
     <input id="token" type="password" value={token} onChange={e => setToken(e.target.value)} autoComplete="off" required={!status.token} placeholder={status.token ? 'Leave empty to keep the current one' : ''} />
     <p className="hint">It needs the <code>read_api</code> scope. To comment, reply and resolve from here it needs <code>api</code> instead. Nothing is sent to GitLab until you press a button for it.</p>
-    {status.can_remember
-      ? <label className="check"><input type="checkbox" checked={remember} onChange={e => setRemember(e.target.checked)} /> Remember it in this computer’s secure credential store</label>
-      : <p className="hint">No secure credential store is available, so you will enter the token each time Roz Lens starts.</p>}
+    <label className="check"><input type="checkbox" checked={remember} onChange={e => setRemember(e.target.checked)} /> Remember it after Roz Lens stops, in secrets.json in the data folder (only your user account can read it)</label>
     {!!error && <Failure error={error} />}
     <div className="buttons"><button className="primary" disabled={busy}>{busy ? 'Checking…' : first ? 'Connect' : 'Save'}</button>
       {status.token && <button type="button" disabled={busy} onClick={() => run(() => api('DELETE', '/token'), '')}>Forget token</button>}{done && <span className="hint" role="status">{done}</span>}</div>

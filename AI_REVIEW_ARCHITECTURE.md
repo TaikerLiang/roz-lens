@@ -8,7 +8,7 @@ Related: [AI_REVIEW_ROADMAP.md](AI_REVIEW_ROADMAP.md) (milestones, tasks, accept
 | Part | File | What it did |
 |---|---|---|
 | Model gateway | `review_workbench/ai.py` | OpenAI-compatible `/chat/completions`, stdlib HTTP only. https (http only on loopback), no redirects, bearer key, whole or streamed answers, size and time limits, named errors that never repeat the key. Kept unchanged except for stream usage (below). |
-| Model settings | `service.py`, `Ai.tsx` | Several named models (address, model name), keys in the OS credential store or memory (AD-11, AD-16). A connection test sends one fixed sentence. |
+| Model settings | `service.py`, `Ai.tsx` | Several named models (address, model name), keys in `secrets.json` in the data folder or memory (AD-16, AD-27). A connection test sends one fixed sentence. |
 | Review | `review.py`, `service.run_ai_review` | On a button press: changed lines of the MR with 3 lines around each change, one request, at most 200,000 characters (files beyond that left out and listed), one built-in instruction text. The answer is parsed as JSON (summary, findings). |
 | Validation | `service.run_ai_review` | A finding was kept only if its file was sent; it got an inline place only if its line was an anchor of GitLab's verified diff. |
 | Storage | `db.py` migration 6 | `ai_review` (one per version: a new review deleted the old one) and `ai_finding` (state open / drafted / dismissed). `ai_log` records model, purpose, result, tokens, time; never text. |

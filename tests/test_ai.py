@@ -179,7 +179,7 @@ def test_too_large_and_too_slow(fake, monkeypatch):
 # --- models, keys and the test request, through the local API ---------------------------------------------------------
 
 def test_models_and_keys(app, api, fake):
-    assert api.get("/api/ai/models").json() == {"can_remember": False, "models": []}
+    assert api.get("/api/ai/models").json() == {"models": []}
     assert api.post("/api/ai/models/fast/test").json()["error"] == "no_model"
     save = lambda name, **k: api.put(f"/api/ai/models/{name}", json={"address": fake.address, "model": "model-a", **k})  # noqa: E731
     assert save("fast", key=KEY).status_code == 204 and save("Careful one", model="vendor/model-b:latest").status_code == 204
