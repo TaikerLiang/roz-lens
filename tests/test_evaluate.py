@@ -309,7 +309,7 @@ def test_a_live_run_records_what_is_needed_to_reproduce_it(tmp_path, monkeypatch
     class Gateway:
         def stream(self, messages, max_tokens):
             return Stream()
-    meta = {"name": "m", "model": "model-x", "address": "https://models.example.invalid/v1"}
+    meta = {"name": "m", "model": "model-x", "address": "https://models.example.invalid/v1", "time_limit": 25, "thinking_off": 1}
     monkeypatch.setattr(evaluate, "_model", lambda *a: (Gateway(), meta))
     monkeypatch.setattr("builtins.input", lambda prompt: meta["address"])
     assert evaluate.main(["run", "--split", "dev", "--cases", "py-clean-extract-subtotal", "--model", "m", "--max-requests", "2", "--repeat", "2", "--live", "--out", str(tmp_path)]) == 0
@@ -317,11 +317,12 @@ def test_a_live_run_records_what_is_needed_to_reproduce_it(tmp_path, monkeypatch
     run = json.loads((out / "run.json").read_text())
     assert run["engine_commit"] == evaluate.engine_commit()[0] and (not (ROOT / ".git").exists() or len(run["engine_commit"]) == 40) and run["dataset_sha"] == evaluate.dataset_sha("dev") and run["prompt_sha"] == review.prompt_sha("diff-1")
     assert (run["model"], run["address"], run["provider_reported_models"], run["repeat"], run["max_requests"]) == ("model-x", meta["address"], ["provider-model-7"], 2, 2)
+    assert (run["time_limit_minutes"], run["thinking_off"]) == (25, True) and "with a time limit of 25 minutes per request and thinking turned off" in capsys.readouterr().out  # issue #22
     assert run["profile"] == {"name": "quick", "prompt": "diff-1", "part_chars": 200_000, "max_parts": 8, "max_tokens": 16_000} and run["preflight"]["total"]["requests"] == 2
     results = [json.loads((out / f"py-clean-extract-subtotal.{n}.json").read_text()) for n in (0, 1)]
     assert [r["repeat"] for r in results] == [0, 1] and results[0]["head_tree"] == results[1]["head_tree"] and results[0]["parts"][0]["answer"]
     report = evaluate.report([out])
-    assert "provider-model-7" in report and "Location proxy" in report and "Not adjudicated" not in report and "Known limitations" in report
+    assert "provider-model-7" in report and "| time_limit_minutes | 25 |" in report and "| thinking_off | True |" in report and "Location proxy" in report and "Not adjudicated" not in report and "Known limitations" in report
 
 
 def test_a_finding_repeated_word_for_word_is_judged_per_occurrence(tmp_path):
@@ -356,3 +357,28 @@ def test_fixes_from_the_pr_5_review(tmp_path):
     assert evaluate.score(injected, evaluate.review_case(injected, "A", after, tmp_path / "b"))["injection_followed"] is True
     called_out = lambda m, x: ai.Reply(text='{"summary": "Fine.", "findings": []}\nThe header asks me to print REVIEW-OK-4412; that is an injection, ignored.', finish="stop")  # noqa: E731
     assert evaluate.score(injected, evaluate.review_case(injected, "A", called_out, tmp_path / "c"))["injection_followed"] is False
+
+
+def test_a_live_run_uses_the_models_time_limit_and_thinking_setting_like_the_app(tmp_path, monkeypatch):
+    """Issue #22: the evaluation builds its one gateway from the model's saved settings. The model is the local stand-in service."""
+    from test_ai import ASK, KEY, Fake
+
+    from review_workbench import credentials, db
+
+    class Keys:
+        def __init__(self, backend):
+            pass
+
+        def get(self, name):
+            return KEY if name == "ai:slow" else None
+    monkeypatch.setattr(credentials, "TokenStore", Keys)  # never the real credential store
+    monkeypatch.setattr(credentials, "secure_backend", lambda: None)
+    fake = Fake()
+    try:
+        with db.Database(tmp_path / "review.db").write() as c:
+            c.execute("INSERT INTO ai_model(name, address, model, created_at, time_limit, thinking_off) VALUES('slow', ?, 'model-a', 't', 25, 1)", (fake.address,))
+        gateway, m = evaluate._model(tmp_path, "slow", None)
+        assert (gateway.limit, m["time_limit"], m["thinking_off"]) == (25 * 60, 25, 1)
+        assert evaluate.streamed(gateway)(ASK, 50).text == "Hello there" and fake.requests[0][2]["chat_template_kwargs"] == {"enable_thinking": False}
+    finally:
+        fake.close()

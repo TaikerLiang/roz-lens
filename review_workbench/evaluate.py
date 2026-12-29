@@ -346,7 +346,7 @@ def preflight(plans, prof, repeat, price_input=None, price_output=None):
 def _model(home, name, ca_file):
     from .credentials import SECRETS, TokenStore
     from .db import Database
-    m = Database(home / "review.db").one("SELECT name, address, model FROM ai_model WHERE name=?", name)
+    m = Database(home / "review.db").one("SELECT name, address, model, time_limit, thinking_off FROM ai_model WHERE name=?", name)
     if not m:
         raise SystemExit(f"There is no model called {name!r} in {home}. Add it in the app's Settings.")
     secrets = home / SECRETS
@@ -355,7 +355,7 @@ def _model(home, name, ca_file):
     key = TokenStore(secrets).get("ai:" + name)  # never printed
     if not key:
         raise SystemExit(f"No key is saved for {name!r} in {secrets}. Enter it in the app's Settings with “Remember the key” ticked.")
-    return ai.Gateway(m["address"], key, m["model"], ca_file, review.READ_TIMEOUT), m
+    return ai.Gateway(m["address"], key, m["model"], ca_file, m["time_limit"] * 60, bool(m["thinking_off"])), m  # the model's own settings, as in the app
 
 
 def streamed(gateway):
@@ -438,7 +438,8 @@ def main(argv=None):
         if requests > a.max_requests:
             raise SystemExit(f"Not sent: this needs {requests} requests, over --max-requests {a.max_requests}.")
         gateway, m = _model(a.home.expanduser(), a.model, a.ca_file)
-        print(f"This sends the code of {len(cases)} {a.split} cases ({requests} requests) to {m['model']} at {m['address']}.")
+        print(f"This sends the code of {len(cases)} {a.split} cases ({requests} requests) to {m['model']} at {m['address']}, "
+              f"with a time limit of {m['time_limit']} minutes per request{' and thinking turned off' if m['thinking_off'] else ''}.")
         if input("Type the address to go on: ").strip() != m["address"]:
             raise SystemExit("Not sent.")
         out = a.out / f"{datetime.now(UTC).strftime('%Y%m%d-%H%M%S')}-{a.split}-{a.arm}-{a.model}"
@@ -446,7 +447,7 @@ def main(argv=None):
         commit, dirty = engine_commit()
         record = dict(split=a.split, arm=a.arm, arms=ARMS[a.arm], cases=[c["id"] for c in cases], dataset_sha=dataset_sha(a.split),
                       engine_commit=commit, engine_uncommitted_changes=dirty, profile=dataclasses.asdict(prof), prompt_version=prof.prompt, prompt_sha=review.prompt_sha(prof.prompt),
-                      model=m["model"], address=m["address"], name=m["name"], repeat=a.repeat, max_requests=a.max_requests, preflight=pre,
+                      model=m["model"], address=m["address"], name=m["name"], time_limit_minutes=m["time_limit"], thinking_off=bool(m["thinking_off"]), repeat=a.repeat, max_requests=a.max_requests, preflight=pre,
                       started=datetime.now(UTC).isoformat(timespec="seconds"))
         (out / "run.json").write_text(json.dumps(record, indent=1))
         reported = set()
@@ -526,7 +527,7 @@ def report(dirs):
         run, scores = json.loads((d / "run.json").read_text()), json.loads((d / "scores.json").read_text())
         s, by = scores["summary"], scores["by_repeat"]
         out += [f"## {run['split']}, arm {run['arm']} ({d.name})", "", "| Recorded | Value |", "|---|---|"]
-        for k in ("model", "provider_reported_models", "address", "engine_commit", "engine_uncommitted_changes", "prompt_version", "prompt_sha", "profile", "dataset_sha",
+        for k in ("model", "provider_reported_models", "address", "time_limit_minutes", "thinking_off", "engine_commit", "engine_uncommitted_changes", "prompt_version", "prompt_sha", "profile", "dataset_sha",
                   "repeat", "max_requests", "started", "finished"):
             out.append(f"| {k} | {json.dumps(run.get(k)) if isinstance(run.get(k), (dict, list)) else run.get(k)} |")
         for group, title in (("location_proxy", "Quality, location proxy (automatic)"), ("human", "Quality, human adjudication"), ("run", "Reliability, coverage, tokens, latency")):

@@ -56,6 +56,10 @@ MIGRATIONS = [
      "INSERT INTO ai_finding_new(id, run_id, path, line, inline, severity, title, body, state) SELECT id, review_id, path, line, inline, severity, title, body, state FROM ai_finding",
      "DROP TABLE ai_finding", "DROP TABLE ai_review", "ALTER TABLE ai_finding_new RENAME TO ai_finding"],
     ["ALTER TABLE ai_model ADD COLUMN allow_http INTEGER NOT NULL DEFAULT 0"],  # no longer used: http needs no permission (AD-24)
+    # Per model, the minutes one request may take and whether to ask it not to think first; per request, how many characters of thinking arrived (AD-26).
+    ["ALTER TABLE ai_model ADD COLUMN time_limit INTEGER NOT NULL DEFAULT 10",
+     "ALTER TABLE ai_model ADD COLUMN thinking_off INTEGER NOT NULL DEFAULT 0",
+     "ALTER TABLE ai_task ADD COLUMN thinking INTEGER NOT NULL DEFAULT 0"],
 ]
 
 

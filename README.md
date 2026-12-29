@@ -56,13 +56,15 @@ Settings → AI models (its own tab, next to GitLab). Add a model with a name of
 
 - You can add several models, for example from different providers or through one internal gateway, and choose the default.
 - A key you ask to remember is saved in `secrets.json` in the data folder (see [Saved tokens and keys](#saved-tokens-and-keys)), otherwise kept in memory until the app stops. It is never written to the database. If you change a model's address, enter its key again.
+- **Time limit**: the longest one request to the model may take, from sending it until the answer ends: 10 minutes unless you choose 1 to 60. A slow model that thinks before it answers may need more. The connection test waits at most 2 minutes.
+- **Turn off thinking**: for models such as Qwen3 that think before they answer. Each request then asks for the answer straight away (`"chat_template_kwargs": {"enable_thinking": false}`), which can be much faster. If the service does not accept it, the error says so; untick it.
 - Whatever a model is later asked to review is sent to its address. Add only services your company allows.
 
 ### Review by a model
 In a merge request, open the **AI** tab on the right and press **Review this version**. The model answers with a short summary and a list of findings.
 
 - What is sent: the changed lines of this version with three lines around each change, and the file paths. Not whole files, and not the merge request's title, description or discussions.
-- A large change is sent in parts of up to 200,000 characters, at most 8 per review. The review runs in the background with progress and a **Cancel** button. It lists every changed file that was not fully reviewed, and why (binary, too large, over the limit, or its part failed).
+- A large change is sent in parts of up to 200,000 characters, at most 8 per review. The review runs in the background with a **Cancel** button. While a part runs, you see whether the model is still waiting, thinking or answering, how many characters have arrived, and how long the part has taken against the time limit. What a model thinks is counted, never kept or shown. It lists every changed file that was not fully reviewed, and why (binary, too large, over the limit, or its part failed).
 - Every review is kept. **Review again** adds a new one; pick earlier ones in the list. A review that was running when the app stopped is marked interrupted and is not restarted by itself.
 - A finding shows the file and line. Click it to jump there. **Make a draft** turns it into an ordinary draft on this computer, which you can edit, send or delete. **Dismiss** hides it.
 - Nothing is posted to GitLab by a review. Only a draft you send is.

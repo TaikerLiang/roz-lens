@@ -99,8 +99,10 @@ export function createDiffView(host: HTMLElement, opt: DiffOptions): DiffView {
   function pane(el: HTMLElement, shown: Row[], text: string[], label: string, extra: monaco.editor.IStandaloneEditorConstructionOptions = {}, isNew = true) {
     // A carriage return before the newline is part of Git's line, not a line break of its own.
     const model = monaco.editor.createModel(text.map(l => l.replace(/\r$/, '')).join('\n'), opt.language)
-    model.updateOptions({ bracketColorizationOptions: { enabled: false, independentColorPoolPerBracketType: false } })
-    own.push(model)
+    // Monaco turns bracket colours back on for every model whenever an editor is created or its options change, so they are turned off again each time.
+    const plain = () => { if (model.getOptions().bracketPairColorizationOptions.enabled) model.updateOptions({ bracketColorizationOptions: { enabled: false, independentColorPoolPerBracketType: false } }) }
+    plain()
+    own.push(model, model.onDidChangeOptions(plain))
     if (model.getLineCount() !== Math.max(text.length, 1)) throw new Error('The editor splits lines differently from Git.')
     const ed = monaco.editor.create(el, { model, readOnly: true, domReadOnly: true, automaticLayout: true, scrollBeyondLastLine: false, wordWrap: 'off', folding: false, minimap: { enabled: false }, glyphMargin: true, lineDecorationsWidth: 18, lineNumbersMinChars: 4,
       fontSize: opt.fontSize, fontFamily: 'ui-monospace, "SF Mono", Menlo, "Ubuntu Mono", "DejaVu Sans Mono", monospace', renderLineHighlight: 'none', roundedSelection: false, occurrencesHighlight: 'off', selectionHighlight: false, matchBrackets: 'never', stickyScroll: { enabled: false }, links: false, hover: { enabled: !!opt.nav && isNew }, contextmenu: false, unicodeHighlight: { ambiguousCharacters: false }, ariaLabel: label, ...extra })
