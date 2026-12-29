@@ -724,3 +724,10 @@ def test_an_answer_whose_connection_outlives_the_limit_is_a_timeout(fake, mode):
         with pytest.raises(ai.AIError) as e:
             call()
         assert e.value.code == "timeout"
+
+
+def test_an_address_this_computer_cannot_use_moves_on_to_the_next(fake, monkeypatch):
+    """Regression (PR #27 review): when the first address found had a family this computer does not support, the others were not tried."""
+    real = ai.socket.getaddrinfo
+    monkeypatch.setattr(ai.socket, "getaddrinfo", lambda *a: [(9999, ai.socket.SOCK_STREAM, 0, "", ("::1", 1))] + real(*a))
+    assert ai.Gateway(fake.address, KEY, "m").complete(ASK).text == "Hello there"

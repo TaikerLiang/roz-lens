@@ -88,8 +88,9 @@ class _Call:
             raise found[0]
         error = OSError("no address")
         for family, kind, proto, _, addr in found[0]:
-            sock = socket.socket(family, kind, proto)
+            sock = None
             try:
+                sock = socket.socket(family, kind, proto)  # inside: a family this computer does not support moves on to the next address
                 if source_address:
                     sock.bind(source_address)
                 sock.setblocking(False)
@@ -101,7 +102,8 @@ class _Call:
                 sock.settimeout(timeout)
                 return self.attach(sock)
             except OSError as e:
-                sock.close()
+                if sock:
+                    sock.close()
                 error = e
                 if self.ended:
                     break
