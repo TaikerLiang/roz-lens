@@ -6,6 +6,12 @@ Notable changes to Roz Lens (called Review Workbench in 0.1.0), newest first. Nu
 
 ### Added
 - In the side-by-side diff, drag the line between the two sides to make one wider (arrow keys work too). The ratio is remembered for all files; double-click the line to go back to half and half (issue #23).
+- A review in progress shows whether the model is waiting, thinking or answering, how many characters have arrived, how long the part has taken and its time limit, for example "thinking… 12,345 characters · 3 min of 10 min" (issue #22, AD-26). What a model thinks is only counted, never kept.
+- **Turn off thinking** for a model in Settings → AI models. Each request then asks the model to answer straight away (`chat_template_kwargs: {"enable_thinking": false}`), which can make models such as Qwen3 much faster. If the service refuses it, the error says to untick it (issue #22, AD-26).
+
+### Changed
+- Each model has its own time limit, 10 minutes unless you set 1 to 60 in Settings. It covers the whole request, from sending it until the answer ends, and replaces the fixed 10 minutes for an answer and 5 minutes of silence. Cancel now also stops a review that is still waiting for the model to start answering. The connection test waits at most 2 minutes (issue #22, AD-26).
+- `python -m review_workbench.evaluate run --live` uses the model's time limit and thinking setting, and records both in `run.json` (issue #22).
 
 ### Fixed
 - Brackets in the code were sometimes coloured, at random per side, although colouring is meant to be off.

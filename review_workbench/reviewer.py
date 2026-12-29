@@ -14,7 +14,7 @@ from . import ai, review
 
 ACTIVE = ("QUEUED", "PLANNING", "COLLECTING_CONTEXT", "REVIEWING", "VERIFYING")
 FINAL = ("COMPLETED", "PARTIAL", "FAILED", "CANCELLED", "INTERRUPTED")
-FATAL = {"no_key", "bad_address", "key_rejected", "not_found", "redirect_refused", "tls_error"}  # every later request of the run would fail the same way
+FATAL = {"no_key", "bad_address", "key_rejected", "not_found", "redirect_refused", "tls_error", "thinking_refused"}  # every later request of the run would fail the same way
 MAX_WAITING = 4  # runs queued or running at once, over all merge requests
 log = logging.getLogger(__name__)
 
@@ -87,7 +87,7 @@ class Reviewer:
         with self._lock:
             stream = self._streams.get(run_id)
         if stream:
-            stream.close()  # stops the model's answer now; a request still waiting for its first byte stops when it arrives or times out
+            stream.close()  # stops the request now, also one still waiting for the model to start answering
 
     # --- reading ----------------------------------------------------------------------------------------------------------------
     def runs(self, rev_id):
@@ -100,7 +100,7 @@ class Reviewer:
         if not r:
             return None
         r["budget"] = json.loads(r["budget"])
-        r["tasks"] = self.db.all("SELECT id, seq, files, manifest, chars, estimated_tokens, status, received, model_reported, input_tokens, output_tokens, finish, dropped, ms, error FROM ai_task WHERE run_id=? ORDER BY seq", run_id)
+        r["tasks"] = self.db.all("SELECT id, seq, files, manifest, chars, estimated_tokens, status, started_at, received, thinking, model_reported, input_tokens, output_tokens, finish, dropped, ms, error FROM ai_task WHERE run_id=? ORDER BY seq", run_id)
         for t in r["tasks"]:
             t["files"], t["manifest"] = json.loads(t["files"]), json.loads(t["manifest"])
         done = [t for t in r["tasks"] if t["status"] == "DONE"]
@@ -165,6 +165,9 @@ class Reviewer:
             return self._finish(run_id, "FAILED", e.message)
         if (meta["address"], meta["model"]) != (run["address"], run["model"]):
             return self._finish(run_id, "FAILED", "The model's settings changed after this review was asked for. Ask again.")
+        budget.update(time_limit=meta["time_limit"], thinking_off=bool(meta["thinking_off"]))  # minutes one request may take, and whether thinking was turned off
+        with self.db.write() as c:
+            c.execute("UPDATE ai_run SET budget=? WHERE id=?", (json.dumps(budget), run_id))
         summaries, failures, cancelled = [], [], False
         for i, (part, task_id) in enumerate(zip(parts, tasks), 1):
             if event.is_set() or self.db.one("SELECT cancel FROM ai_run WHERE id=?", run_id)["cancel"]:
@@ -196,7 +199,7 @@ class Reviewer:
         """One request. Its findings are stored at once, so a later failure does not lose them."""
         started, received, last = time.monotonic(), 0, 0.0
         self._task(task_id, status="RUNNING", started_at=now())
-        result, reply = "failed", None
+        result, reply, stream = "failed", None, None
         try:
             stream = gateway.stream(review.messages(part, number, total, prof.prompt), max_tokens=prof.max_tokens)
             with self._lock:
@@ -205,13 +208,13 @@ class Reviewer:
                 stream.close()
                 raise Cancelled
             try:
-                for piece in stream:
-                    received += len(piece)
+                for piece in stream:  # an empty piece: the model is thinking
+                    first, received = piece and not received, received + len(piece)
                     if event.is_set():
                         raise Cancelled
-                    if time.monotonic() - last > 1:
+                    if first or time.monotonic() - last > 1:  # the first piece of the answer at once, so the status says the answer has started
                         last = time.monotonic()
-                        self._task(task_id, received=received)
+                        self._task(task_id, received=received, thinking=stream.thinking)
             except ai.AIError:
                 if event.is_set():  # closing the stream to cancel ends it early
                     raise Cancelled from None
@@ -237,8 +240,8 @@ class Reviewer:
             usage = reply.usage if reply else {}
             with self.db.write() as c:
                 c.execute("INSERT INTO ai_log(at, name, purpose, result, input_tokens, output_tokens, ms) VALUES(?,?,?,?,?,?,?)", (now(), run["name"], "review", result, usage.get("input"), usage.get("output"), ms))
-                c.execute("UPDATE ai_task SET received=?, model_reported=?, input_tokens=?, output_tokens=?, finish=?, ms=? WHERE id=?",
-                          (received, reply and reply.model, usage.get("input"), usage.get("output"), reply and reply.finish, ms, task_id))
+                c.execute("UPDATE ai_task SET received=?, thinking=?, model_reported=?, input_tokens=?, output_tokens=?, finish=?, ms=? WHERE id=?",
+                          (received, getattr(stream, "thinking", 0), reply and reply.model, usage.get("input"), usage.get("output"), reply and reply.finish, ms, task_id))
         with self.db.write() as c:
             for f in parsed["findings"]:
                 if f["path"] in part.files:  # a finding about a file this request did not carry cannot be checked, so it is not kept

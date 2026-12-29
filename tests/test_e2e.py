@@ -686,17 +686,24 @@ def test_add_and_test_an_ai_model(app, visit):
         page.get_by_label("Address").fill(fake.address + "/chat/completions")
         page.get_by_label("Model", exact=True).fill("model-a")
         page.get_by_label("API key").fill(KEY)
+        assert page.get_by_label("Time limit in minutes").input_value() == "10" and not page.get_by_label("Turn off thinking").is_checked()  # the defaults
+        page.get_by_label("Time limit in minutes").fill("25")
+        page.get_by_label("Turn off thinking").check()
         page.get_by_role("button", name="Save").click()
         row = page.locator(".models li", has_text="Fast")
         row.get_by_text("Key saved").wait_for()
         assert row.get_by_text(f"model-a at {fake.address}", exact=True).count() == 1 and row.get_by_text("Default").count() == 1
+        assert row.get_by_text("Thinking off", exact=True).count() == 1 and row.get_by_text("Time limit: 25 minutes per request").count() == 1
         row.get_by_role("button", name="Test").click()
         row.get_by_text("as real-model-1: “Hello there”").wait_for()
+        assert fake.requests[0][2]["chat_template_kwargs"] == {"enable_thinking": False}
         fake.mode = "key"
         row.get_by_role("button", name="Test").click()
         row.get_by_text("The model service did not accept the API key.").wait_for()
         assert KEY not in page.content() and [b["messages"][0]["content"] for _, _, b in fake.requests] == ["Reply with the single word: ready"] * 2
         row.get_by_role("button", name="Edit").click()
+        assert page.get_by_label("Time limit in minutes").input_value() == "25" and page.get_by_label("Turn off thinking").is_checked()
+        page.get_by_label("Turn off thinking").uncheck()
         page.get_by_label("Address").fill("ftp://nope")
         page.get_by_role("button", name="Save").click()
         page.get_by_text("Enter the full address, such as https://host/v1").wait_for()
@@ -704,6 +711,7 @@ def test_add_and_test_an_ai_model(app, visit):
         page.get_by_role("button", name="Save").click()
         row.get_by_text("model-a at http://models.internal.example/v1").wait_for()
         assert row.get_by_text("No key").count() == 1  # the key did not follow to the new address
+        assert row.get_by_text("Thinking off").count() == 0 and row.get_by_text("Time limit: 25 minutes per request").count() == 1
         row.get_by_role("button", name="Remove").click()
         page.get_by_text("No models yet.").wait_for()
         page.get_by_role("tab", name="GitLab").click()
@@ -718,6 +726,7 @@ def test_add_and_test_an_ai_model(app, visit):
 
 def test_ai_review_in_the_side_panel(app, visit):
     import json
+    import re
 
     from test_ai import ANSWER, JAVA, KEY, Fake
     fake = Fake()
@@ -748,9 +757,14 @@ def test_ai_review_in_the_side_panel(app, visit):
         page.get_by_text("Far away — dismissed").wait_for()
         assert page.locator(".finding").count() == 1 and len(fake.requests) == 1 and {m for m, _ in app.service.demo.requests} <= {"GET"}
         assert JAVA in fake.requests[0][2]["messages"][1]["content"]
-        fake.mode, fake.pieces = "slow", ['{"summary": ', '"Second.", "findings": []}']  # a second review is kept beside the first, and can be cancelled
+        fake.mode, fake.thoughts, fake.pieces = "thinking", ["Looking at the retry policy."], ['{"summary": ', '"Second.", "findings": []}']  # a second review is kept beside the first, and can be cancelled
         page.get_by_role("button", name="Review again").click()
-        page.get_by_text("receiving the answer").wait_for()
+        status = page.get_by_role("status")
+        status.get_by_text(re.compile(r"^Reviewing part 1 of 1, thinking… 28 characters · \d s of 10 min · Fast \(model-a\)")).wait_for()  # issue #22: the model is working, for how long, and the limit
+        page.wait_for_timeout(2100)
+        assert re.search(r"thinking… 28 characters · [2-9] s of 10 min", status.inner_text())  # the time goes on while nothing arrives
+        fake.mind.set()
+        page.get_by_text("receiving the answer… 12 characters").wait_for()
         page.get_by_role("button", name="Cancel").click()
         page.get_by_role("status").get_by_text("Cancelled ·").wait_for()
         which = page.get_by_role("combobox", name="Which review")
