@@ -1,8 +1,9 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react'
 import { api, get, type Revision } from './api'
 import { askAbout } from './Chat'
 import { Markdown } from './Markdown'
+import { inTreeOrder } from './Tree'
 import { Busy, Failure, when } from './ui'
 
 interface Model { name: string; address: string; model: string; key: boolean; default: boolean; time_limit: number; thinking_off: boolean }
@@ -65,7 +66,21 @@ type Status = 'QUEUED' | 'PLANNING' | 'COLLECTING_CONTEXT' | 'REVIEWING' | 'VERI
 interface RunBrief { id: number; status: Status; name: string; model: string; profile: string; created_at: string; findings: number; open: number }
 interface FullRun extends Omit<RunBrief, 'findings'> { address: string; head_sha: string; prompt_version: string; summary: string; coverage: Cover[]; budget: { time_limit?: number }; error: string | null; tasks: Task[]; findings: Finding[]; usage: { input: number | null; output: number | null } }
 const ACTIVE: Status[] = ['QUEUED', 'PLANNING', 'COLLECTING_CONTEXT', 'REVIEWING', 'VERIFYING']
+const SEVERITY = { high: 'High', medium: 'Medium', low: 'Low' }, RANK = { high: 0, medium: 1, low: 2 }
 const LABEL: Record<Status, string> = { QUEUED: 'Waiting', PLANNING: 'Preparing', COLLECTING_CONTEXT: 'Collecting context', REVIEWING: 'Reviewing', VERIFYING: 'Checking findings', COMPLETED: 'Completed', PARTIAL: 'Partly completed', FAILED: 'Failed', CANCELLED: 'Cancelled', INTERRUPTED: 'Interrupted' }
+
+/** A finding's text, cut to its first lines when long. Measured, since how many lines it takes depends on the panel's width. */
+function Body({ text }: { text: string }) {
+  const box = useRef<HTMLDivElement>(null), [long, setLong] = useState(false), [open, setOpen] = useState(false)
+  useLayoutEffect(() => {
+    const b = box.current!, measure = () => { if (!open) setLong(b.scrollHeight > b.clientHeight + 1) }, watch = new ResizeObserver(measure)
+    measure(); watch.observe(b); return () => watch.disconnect()
+  }, [text, open])
+  return <>
+    <div ref={box} className={'finding-body' + (open ? '' : ' cut') + (long && !open ? ' faded' : '')}><Markdown text={text} /></div>
+    {long && <button className="link more" aria-expanded={open} onClick={() => setOpen(!open)}>{open ? 'Show less' : 'Show more'}</button>}
+  </>
+}
 
 /** Reviews of this version by a model. Each is kept. One is asked only when the button is pressed, and what it says stays here until you make a draft of it. */
 export function AiReview({ rev, jump }: { rev: Revision; jump: (path: string, at: { side: 'new'; line: number }) => void }) {
@@ -94,6 +109,11 @@ export function AiReview({ rev, jump }: { rev: Revision; jump: (path: string, at
   if (models.error || runs.error) return <div className="scroll list"><Failure error={models.error ?? runs.error} /></div>
   if (!models.data || !runs.data) return <div className="scroll list"><Busy>Loading…</Busy></div>
   const all = runs.data.runs, open = r?.findings.filter(f => f.state === 'open') ?? [], done = r?.findings.filter(f => f.state !== 'open') ?? []
+  // grouped by file in the order of the Changes tab, then High first and by line; a file not among the changes, or none, comes last
+  const order = new Map(inTreeOrder(rev.files).map((f, i) => [f.path, i])), at = (p: string) => p ? order.get(p) ?? order.size : order.size + 1, groups: [string, Finding[]][] = []
+  for (const f of [...open].sort((a, b) => at(a.path) - at(b.path) || a.path.localeCompare(b.path) || RANK[a.severity] - RANK[b.severity] || (a.line ?? 1e9) - (b.line ?? 1e9) || a.id - b.id)) {
+    const g = groups.at(-1); if (g?.[0] === f.path) g[1].push(f); else groups.push([f.path, [f]])
+  }
   const missing = r?.coverage.filter(c => c.state !== 'reviewed') ?? [], reviewed = r ? r.coverage.length - missing.length : 0
   const part = r?.tasks.find(t => t.status === 'RUNNING'), waited = part?.started_at ? Math.max(0, Math.floor((now - Date.parse(part.started_at)) / 1000)) : 0
   const doing = !part ? '' : part.received ? `receiving the answer… ${part.received.toLocaleString()} characters` : part.thinking ? `thinking… ${part.thinking.toLocaleString()} characters` : 'waiting for the model…'
@@ -115,11 +135,16 @@ export function AiReview({ rev, jump }: { rev: Revision; jump: (path: string, at
       {!!r.coverage.length && <details className="coverage"><summary>{active ? `${reviewed} of ${r.coverage.length} changed files are in this review.` : reviewed === r.coverage.length ? `All ${reviewed} changed files were reviewed.` : `${reviewed} of ${r.coverage.length} changed files were reviewed.`}</summary>
         <ul>{missing.map(c => <li key={c.path}><span className="mono">{c.path}</span>: {c.state === 'partly' ? 'partly reviewed. ' : 'not reviewed. '}{c.reason}</li>)}</ul></details>}
       {!active && ['COMPLETED', 'PARTIAL'].includes(r.status) && !r.findings.length && <p className="hint">It reported no problems.</p>}
-      {open.map(f => <div key={f.id}>
-        {f.inline ? <button className="where mono" title={f.path} onClick={() => jump(f.path, { side: 'new', line: f.line! })}>{f.path.split('/').pop()}:{f.line}</button>
-          : <p className="where hint"><span className="mono" title={f.path}>{f.path.split('/').pop()}{f.line ? ':' + f.line : ''}</span> {f.shown === 0 ? 'is not a line it was shown' : 'cannot be matched to a line here'}</p>}
-        <article className="card finding" aria-label={f.title || 'Finding'}><header><span className={'tag ' + f.severity}>{f.severity}</span>{f.category && <span className="hint">{f.category}</span>} <b>{f.title}</b></header><Markdown text={f.body} />
-          <div className="buttons"><button onClick={() => act(f, 'draft')}>{f.inline ? 'Make a draft' : 'Make a general draft'}</button><button onClick={() => act(f, 'dismiss')}>Dismiss</button><button className="quiet" title="Attach this finding to a question in the Chat tab" onClick={() => askAbout(rev, { kind: 'finding', finding: f.id })}>Ask about this</button></div></article></div>)}
+      {groups.map(([path, fs]) => <section key={path} className="file-group" aria-label={path || 'No file'}>
+        <h3><span className="path mono" title={path}>{path || 'No file'}</span><span className="hint">{fs.length}</span></h3>
+        {fs.map(f => <article key={f.id} className="card finding" aria-label={f.title || 'Finding'}>
+          <header><span className={'sev ' + f.severity}>{SEVERITY[f.severity]}</span>{f.category && <span className="hint">{f.category}</span>}
+            {!!f.inline && <span className="place"><button className="spot mono" title={`${f.path}:${f.line}`} aria-label={`${f.path.split('/').pop()}:${f.line}`} onClick={() => jump(f.path, { side: 'new', line: f.line! })}><span>{f.path.split('/').pop()}</span>:{f.line}</button></span>}</header>
+          {f.title && <p className="finding-title">{f.title}</p>}
+          {!f.inline && <p className="hint"><span className="mono" title={f.path}>{f.path.split('/').pop()}{f.line ? ':' + f.line : ''}</span> {f.shown === 0 ? 'is not a line it was shown' : 'cannot be matched to a line here'}</p>}
+          <Body text={f.body} />
+          <div className="buttons"><button className="quiet strong" onClick={() => act(f, 'draft')}>{f.inline ? 'Make a draft' : 'Make a general draft'}</button><button className="quiet" onClick={() => act(f, 'dismiss')}>Dismiss</button><button className="quiet" title="Attach this finding to a question in the Chat tab" onClick={() => askAbout(rev, { kind: 'finding', finding: f.id })}>Ask about this</button></div></article>)}
+      </section>)}
       {!!done.length && <><button className="link" aria-expanded={handled} onClick={() => setHandled(!handled)}>{handled ? 'Hide' : 'Show'} {done.length} handled</button>
         {handled && done.map(f => <p key={f.id} className="hint"><span className="mono">{f.path.split('/').pop()}{f.line ? ':' + f.line : ''}</span> {f.title || f.body.slice(0, 80)} — {f.state === 'drafted' ? 'made a draft' : 'dismissed'}</p>)}</>}
     </>}

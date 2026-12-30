@@ -775,6 +775,87 @@ def test_ai_review_in_the_side_panel(app, visit):
         fake.close()
 
 
+def test_findings_are_grouped_by_file_and_easy_to_read(app, visit):
+    """Issue #33: grouped by file in the order of the changes, High first; a severity that never wraps; styled inline code and code blocks wherever Markdown is shown."""
+    import json
+
+    from test_ai import JAVA, KEY, RATES, Fake
+    retry, reconcile = JAVA.replace("PaymentService", "RetryPolicy"), "tools/reconcile.py"
+    block = "```java\nString key = request.idempotencyKey();\nreturn gateway.charge(request.withKey(key));\n```"
+    long = "`chargeWithRetry` repeats the call after `GatewayTimeoutException`.\n\n" + "\n\n".join(f"Paragraph {i} about the retry." for i in range(6)) + "\n\n" + block
+    found = [("low", JAVA, 18, "Low on 18", "Short."), ("medium", reconcile, 10, "Medium in reconcile", "Keeps only `settled` rows."), ("medium", JAVA, 22, "Medium on 22", "Short."),
+             ("high", JAVA, 20, "High on 20", long), ("medium", retry, 9, "Medium on 9", "Short."), ("medium", JAVA, 18, "Medium on 18", "Short."), ("high", retry, 3, "High on 3", "Short."),
+             ("low", RATES, 1, "Not placed", "Short.")]
+    fake = Fake()
+    fake.pieces = [json.dumps({"summary": "Retries.", "findings": [{"path": p, "line": n, "severity": s, "category": "correctness", "title": t, "comment": c} for s, p, n, t, c in found]})]
+    try:
+        with app.client() as c:
+            c.put("/api/ai/models/Fast", json={"address": fake.address, "model": "model-a", "key": KEY})
+        page = visit(app, permissions=["clipboard-read", "clipboard-write"])
+        open_mr(page)
+        page.get_by_role("tab", name="AI", exact=True).click()
+        page.get_by_role("button", name="Review this version").click()
+        page.locator(".finding").nth(7).wait_for()
+        groups = page.locator(".file-group")
+        assert groups.locator("h3").all_inner_texts() == [f"{JAVA}\n4", f"{retry}\n2", f"{RATES}\n1", f"{reconcile}\n1"]  # in the order of the Changes tab
+        assert page.locator(".finding-title").all_inner_texts() == ["High on 20", "Medium on 18", "Medium on 22", "Low on 18", "High on 3", "Medium on 9", "Not placed", "Medium in reconcile"]
+        assert page.locator(".finding .sev").all_inner_texts() == ["High", "Medium", "Medium", "Low", "High", "Medium", "Low", "Medium"]
+        unplaced = page.get_by_role("article", name="Not placed")
+        assert unplaced.get_by_text("rates.csv:1 cannot be matched to a line here").count() == 1 and unplaced.locator(".spot").count() == 0
+        one_line = "els => els.every(e => e.getBoundingClientRect().height < 1.5 * parseFloat(getComputedStyle(e).lineHeight))"
+        assert page.locator(".finding .sev").evaluate_all(one_line)
+
+        # a long text shows its first lines; its code block has a name and Copy
+        card = page.get_by_role("article", name="High on 20")
+        body = card.locator(".finding-body")
+        short = body.bounding_box()["height"]
+        assert short < 160 and card.get_by_role("button", name="Show more").count() == 1
+        assert page.get_by_role("article", name="Low on 18").get_by_role("button", name="Show more").count() == 0
+        card.get_by_role("button", name="Show more").click()
+        card.get_by_role("button", name="Show less").wait_for()
+        assert body.bounding_box()["height"] > short + 100
+        card.locator(".code-head", has_text="java").wait_for()
+        card.get_by_role("button", name="Copy the java code").click()
+        card.locator(".code-head button", has_text="Copied").wait_for()
+        assert page.evaluate("navigator.clipboard.readText()") == "String key = request.idempotencyKey();\nreturn gateway.charge(request.withKey(key));\n"
+        card.get_by_role("button", name="Show less").click()
+        card.get_by_role("button", name="Show more").wait_for()
+        assert abs(body.bounding_box()["height"] - short) < 1
+
+        def styled(code):  # inline code has its own background, unlike the text around it, in both themes
+            for scheme in ("light", "dark"):
+                page.emulate_media(color_scheme=scheme)
+                page.wait_for_timeout(100)
+                mine, around = code.evaluate("e => [getComputedStyle(e).backgroundColor, getComputedStyle(e.closest('.card')).backgroundColor]")
+                assert mine not in ("rgba(0, 0, 0, 0)", "transparent", around), (scheme, mine, around)
+        styled(card.locator("p code").first)
+
+        # narrow and wide, the severity stays on one line
+        divider = page.get_by_role("separator", name="Resize review panel").bounding_box()
+        page.mouse.move(divider["x"] + 2, divider["y"] + 300)
+        page.mouse.down()
+        page.mouse.move(divider["x"] + 1000, divider["y"] + 300, steps=5)
+        page.mouse.up()
+        page.wait_for_timeout(300)
+        assert page.locator("aside.side[aria-label=Review]").bounding_box()["width"] < 250
+        assert page.locator(".finding .sev").evaluate_all(one_line)
+        spot = card.get_by_role("button", name="PaymentService.java:20")
+        assert spot.get_attribute("title") == f"{JAVA}:20"
+        spot.click()  # jumps to the line
+        page.get_by_role("tab", name="PaymentService.java", selected=True).wait_for()
+        page.locator(".pane[data-side=new] .row-picked").first.wait_for()
+
+        # discussions and drafts show inline code the same way
+        card.get_by_role("button", name="Make a draft").click()
+        page.get_by_role("tab", name="My drafts (1)").click()
+        styled(page.locator(".card.draft p code").first)
+        page.get_by_role("tab", name="Discussions (3 open)").click()
+        styled(page.locator(".thread", has_text="Good catch").locator("p code").first)
+        assert {m for m, _ in app.service.demo.requests} <= {"GET"}
+    finally:
+        fake.close()
+
+
 def test_chat_with_the_model_about_selected_code(app, visit):
     """Issue #32: select code, ask, see what is attached and remove or add it, stream an answer, make a draft of it, and keep the conversation."""
     import re
