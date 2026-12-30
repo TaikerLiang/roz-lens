@@ -967,6 +967,10 @@ def test_an_answer_becomes_a_draft_only_when_asked(app, api, rev, fake):
         r = api.post(f"/api/chat/answers/{c['messages'][1]['id']}/draft", json={"inline": True})
         assert (r.status_code, r.json()["error"]) == (409, "no_line"), attached
     assert len(api.get(f"/api/revisions/{rev}/drafts").json()) == 2 and {m for m, _ in app.service.demo.requests} <= {"GET"}
+    # Codex review of #34: a unified selection from added lines to a removed one ends on the removed line, numbered on the old side
+    mixed = selection(18, 19, "+    private final RetryPolicy retry;\n+    private final Sleeper sleeper;\n \n-    public PaymentService(CardGateway gateway, LedgerClient ledger, Clock clock) {", side="old")
+    c = answered(api, ask(api, rev, "Why?", [mixed])["id"])
+    assert c["messages"][0]["attachments"][0]["label"] == "PaymentService.java:18–19 (old version)" and c["messages"][1]["inline"] == {"path": JAVA, "side": "old", "line": 19}
 
 
 def test_chats_are_added_to_a_database_at_version_9(tmp_path, monkeypatch):

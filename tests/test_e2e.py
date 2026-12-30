@@ -908,3 +908,34 @@ def test_chat_attachments_are_kept_per_version_and_told_apart_by_what_they_name(
     page.get_by_label("Version", exact=True).select_option(label="Version 1 (8f95875f)")
     page.get_by_role("tab", name="Chat").click()
     expect(chips).to_have_count(3)  # still there when version 1 is open again
+
+
+def test_a_chat_selection_ends_where_it_was_selected_and_a_question_too_large_to_send_is_refused(app, visit):
+    """Codex review of #34: a unified selection ending on a removed line is numbered on the old side; selected lines over the 1 MB request limit are refused before sending."""
+    from playwright.sync_api import expect
+    with app.client() as c:  # a model is needed to show the composer; nothing is asked
+        c.put("/api/ai/models/Fast", json={"address": "https://model.invalid/v1", "model": "model-a", "key": "k" * 20})
+    page = visit(app)
+    open_mr(page)
+    open_file(page, "PaymentService.java")
+    page.get_by_role("radio", name="Unified").click()
+    page.locator(".pane[data-side=unified]").wait_for()
+    page.wait_for_timeout(300)
+    select(page, "unified", "private final RetryPolicy retry", "Clock clock) {")
+    page.get_by_role("button", name="Ask AI").click()
+    chips = page.get_by_role("list", name="Attached")
+    chips.get_by_text("PaymentService.java:18–19 (old version)").wait_for()  # it ends on the removed line 19
+    page.locator(".chip", has_text="(old version)").hover()
+    assert page.locator(".chip", has_text="(old version)").get_attribute("title").startswith("src/main/java/com/acme/checkout/payment/PaymentService.java, lines 18–19 of the old version")
+    big = {"kind": "selection", "path": "big.txt", "side": "new", "start": 1, "end": 2, "commit": None, "text": "x" * 1_100_000, "label": "big.txt:1–2", "about": "big.txt", "chars": 1_100_000, "sha": "0" * 64}
+    page.route("**/chat-attachment", lambda route: route.fulfill(json=big))  # selected lines larger than any the demo has
+    page.get_by_role("button", name="Ask AI").click()
+    chips.get_by_text("big.txt:1–2").wait_for()
+    sent = []
+    page.on("request", lambda r: sent.append(r.url) if "/chats" in r.url and r.method == "POST" else None)
+    box = page.get_by_label("Ask about this merge request")
+    box.fill("Why?")
+    box.press("Enter")
+    expect(page.get_by_role("complementary", name="Review").get_by_role("alert")).to_contain_text("The selected lines attached are too large to send together: 1.0 MB, and at most 1 MB can be sent in one question.")
+    assert sent == [] and app.service.db.all("SELECT * FROM chat") == []
+    expect(box).to_have_value("Why?")  # nothing written is lost

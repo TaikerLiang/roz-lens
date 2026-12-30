@@ -11,6 +11,7 @@ type Status = 'DONE' | 'ANSWERING' | 'FAILED' | 'CANCELLED' | 'INTERRUPTED'
 interface Message { id: number; role: 'user' | 'assistant'; text: string; attachments: Attachment[]; revision_id: number; version: number | null; head_sha: string; status: Status; name: string | null; model: string | null; time_limit: number | null; received: number; thinking: number; finish: string | null; error: string | null; started_at: string | null; inline?: { path: string; side: Side; line: number } | null }
 interface Conversation { id: number; title: string; created_at: string; messages: Message[] }
 interface Model { name: string; address: string; model: string; key: boolean; default: boolean }
+const MAX_REQUEST = 2 ** 20  // the largest request the app accepts (api.py)
 const SUGGESTIONS = ['Explain this pattern', 'Is there a simpler way?', 'What could break here?', 'How should this be tested?']
 
 /** What is being written for this version of the merge request and not sent yet, kept while the page is open, so that switching tabs loses nothing. Per version, so an attachment is never sent with a version it was not read from. chat: undefined shows the latest conversation, null a new one. */
@@ -28,11 +29,11 @@ export async function askAbout(rev: Revision, ref: Ref) {
   dispatchEvent(new Event('rw-chat'))
 }
 
-/** Selected lines of a diff or file view. A unified selection of removed and added lines keeps their signs; lines are numbered on the side they are from. */
+/** Selected lines of a diff or file view. A unified selection of removed and added lines keeps their signs, and is numbered on the side of its last line, so it ends where it was selected to end. */
 export function selected(path: string, commit: string | null, s: { rows: Row[]; text: string[] }): Ref {
-  const side: Side | null = s.rows.every(r => r[2] !== null) ? 'new' : s.rows.every(r => r[1] !== null) ? 'old' : null
-  const numbers = s.rows.map(r => side === 'old' ? r[1] : r[2]).filter((n): n is number => n !== null), sign = { add: '+', del: '-', ctx: ' ' }
-  return { kind: 'selection', path, commit, side: side ?? 'new', start: numbers[0], end: numbers.at(-1), text: s.text.map((t, i) => side ? t : sign[s.rows[i][0]] + t).join('\n') }
+  const side: Side | null = s.rows.every(r => r[2] !== null) ? 'new' : s.rows.every(r => r[1] !== null) ? 'old' : null, last = s.rows.at(-1)!
+  const on: Side = side ?? (last[2] !== null ? 'new' : 'old'), numbers = s.rows.map(r => on === 'old' ? r[1] : r[2]).filter((n): n is number => n !== null), sign = { add: '+', del: '-', ctx: ' ' }
+  return { kind: 'selection', path, commit, side: on, start: numbers[0], end: numbers.at(-1), text: s.text.map((t, i) => side ? t : sign[s.rows[i][0]] + t).join('\n') }
 }
 
 /** Adds a name and a Copy button to each code block of an answer. The HTML is the sanitised Markdown; only text and a button are added. */
@@ -106,6 +107,9 @@ export function Chat({ rev, tab, showDrafts }: { rev: Revision; tab?: Tab; showD
     setBusy(true); set({ error: null }); stick.current = true
     try {
       const body = { question: u.text, attachments: u.attachments.map(({ label: _l, about: _a, chars: _c, ...ref }) => ref.kind === 'selection' ? ref : { ...ref, text: undefined }), name: model.name }
+      // selected lines travel with the question, and the app takes requests of at most 1 MB: say so here rather than send what would be refused
+      const size = new Blob([JSON.stringify(body)]).size
+      if (size > MAX_REQUEST) throw new Error(`The selected lines attached are too large to send together: ${(size / 2 ** 20).toFixed(1)} MB, and at most 1 MB can be sent in one question. Remove a selection, or attach the whole file or its changes instead.`)
       const c = await api<Conversation>('POST', id === null ? `/revisions/${rev.id}/chats` : `/revisions/${rev.id}/chats/${id}/messages`, body)
       client.setQueryData(['chat', c.id], c); set({ chat: c.id, text: '', attachments: [] }); client.invalidateQueries({ queryKey: ['chats', rev.id] })
     } catch (e) { set({ error: e }) } finally { setBusy(false) }
