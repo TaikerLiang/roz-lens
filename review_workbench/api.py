@@ -65,6 +65,7 @@ class ChatAttachment(BaseModel):
     end: int | None = Field(None, ge=1, le=10_000_000)
     commit: str | None = Field(None, pattern=r"^(since:)?[0-9a-f]{40}$")
     text: str | None = Field(None, max_length=chat.ATTACHMENT_CHARS)
+    sha: str | None = Field(None, pattern=r"^[0-9a-f]{64}$")  # what it held when attached; a question needs it
     finding: int | None = Field(None, ge=1)
     discussion: str | None = Field(None, pattern=r"^[0-9a-f]{40}$")
 

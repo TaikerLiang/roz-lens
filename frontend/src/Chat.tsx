@@ -5,7 +5,7 @@ import { Markdown } from './Markdown'
 import { Busy, Failure, short } from './ui'
 
 /** Something attached to a question, as the server read it: `label` is its chip, `about` and `text` are what the model is sent. */
-export interface Attachment { kind: 'selection' | 'file' | 'diff' | 'finding' | 'discussion'; path?: string; side?: Side; start?: number; end?: number; commit?: string | null; text?: string; finding?: number; discussion?: string; label: string; about: string; chars: number }
+export interface Attachment { kind: 'selection' | 'file' | 'diff' | 'finding' | 'discussion'; path?: string; side?: Side; start?: number; end?: number; commit?: string | null; text?: string; finding?: number; discussion?: string; sha?: string; label: string; about: string; chars: number }
 type Ref = Omit<Attachment, 'label' | 'about' | 'chars'>
 type Status = 'DONE' | 'ANSWERING' | 'FAILED' | 'CANCELLED' | 'INTERRUPTED'
 interface Message { id: number; role: 'user' | 'assistant'; text: string; attachments: Attachment[]; revision_id: number; version: number | null; head_sha: string; status: Status; name: string | null; model: string | null; time_limit: number | null; received: number; thinking: number; finish: string | null; error: string | null; started_at: string | null; inline?: { path: string; side: Side; line: number } | null }

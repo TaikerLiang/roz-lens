@@ -752,6 +752,7 @@ def answered(api, chat_id, timeout=15):
 
 
 def ask(api, rev, question, attachments=(), chat_id=None, **k):
+    attachments = [a if "sha" in a else a | {"sha": api.post(f"/api/revisions/{rev}/chat-attachment", json=a).json()["sha"]} for a in attachments]  # attached first, as the page does
     r = api.post(f"/api/revisions/{rev}/chats" + (f"/{chat_id}/messages" if chat_id else ""), json={"question": question, "attachments": list(attachments), **k})
     assert r.status_code == 202, r.text
     return r.json()
@@ -847,7 +848,23 @@ def test_questions_and_attachments_are_checked(app, api, rev, fake):
     assert post(selection(text=None), f"/api/revisions/{rev}/chat-attachment") == 422 and post({"kind": "selection"}, f"/api/revisions/{rev}/chat-attachment") == 422
     assert api.post("/api/chats/999/stop").status_code == api.delete("/api/chats/999").status_code == api.post("/api/chat/answers/999/draft").status_code == 404
     assert fake.requests == [] and app.service.db.all("SELECT * FROM chat") == []
-    assert post({"question": "q", "attachments": [selection(text="x" * chat.ATTACHMENT_CHARS)]}) == 202  # the largest that is allowed
+    ask(api, rev, "q", [selection(text="x" * chat.ATTACHMENT_CHARS)])  # the largest that is allowed
+
+
+def test_only_what_was_shown_when_attached_is_sent(app, api, rev, fake):
+    """Codex review of #34: a discussion that changes between attaching and sending is refused, not sent as it is now."""
+    api.put("/api/ai/models/fast", json={"address": fake.address, "model": "model-a", "key": KEY})
+    talk = next(t for t in api.get(f"/api/revisions/{rev}/discussions").json()["threads"] if t["notes"][0]["body"].startswith("Overall this looks good"))
+    shown = api.post(f"/api/revisions/{rev}/chat-attachment", json={"kind": "discussion", "discussion": talk["id"]}).json()
+    app.service.demo.edits[talk["notes"][0]["id"]] = "Edited after it was attached."
+    for sha in (shown["sha"], None, "0" * 64):  # what it held then, none, or anything else
+        r = api.post(f"/api/revisions/{rev}/chats", json={"question": "q", "attachments": [{"kind": "discussion", "discussion": talk["id"], "sha": sha}]})
+        assert (r.status_code, r.json()["error"], r.json()["message"]) == (409, "changed", "Discussion by Mina Okafor has changed since it was attached. Remove it and attach it again to see what will be sent.")
+    assert fake.requests == [] and app.service.db.all("SELECT * FROM chat") == []
+    again = api.post(f"/api/revisions/{rev}/chat-attachment", json={"kind": "discussion", "discussion": talk["id"]}).json()
+    assert "Edited after it was attached." in again["text"] and again["sha"] != shown["sha"]
+    c = answered(api, ask(api, rev, "q", [{"kind": "discussion", "discussion": talk["id"], "sha": again["sha"]}])["id"])
+    assert "Edited after it was attached." in fake.requests[0][2]["messages"][1]["content"] and c["messages"][0]["attachments"][0]["sha"] == again["sha"]
 
 
 def test_an_answer_shows_thinking_and_answer_characters_and_can_be_stopped(app, api, rev, fake):

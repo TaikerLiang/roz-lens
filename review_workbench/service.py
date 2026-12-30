@@ -1,4 +1,5 @@
 """Review logic: opening merge requests, pinned revisions, discussions, local drafts and progress."""
+import hashlib
 import json
 import re
 import threading
@@ -524,7 +525,8 @@ class Service:
             text = "\n\n".join(f"{n['author']['name']} wrote on {n['created_at'][:10]}:\n{n['body']}" for n in t["notes"])
         if len(text) > chat.ATTACHMENT_CHARS:
             raise AppError(413, "too_large", f"{label} is {len(text):,} characters, more than the {chat.ATTACHMENT_CHARS:,} one attachment can hold. Select fewer lines instead.")
-        return dict(kind=kind, **keep, label=label, about=about, text=text, chars=len(text))
+        # sha names what the chip showed, so a question can send only that: a discussion may change between attaching and sending
+        return dict(kind=kind, **keep, label=label, about=about, text=text, chars=len(text), sha=hashlib.sha256(json.dumps([about, text]).encode()).hexdigest())
 
     def _chat(self, chat_id):
         c = self.db.one("SELECT * FROM chat WHERE id=? AND instance=?", chat_id, self.instance)
@@ -566,13 +568,16 @@ class Service:
         return dict(path=a["path"], side=at[0], line=at[1])
 
     def ask_chat(self, rev_id, question, attachments, name=None, chat_id=None):
-        """A question, in a new conversation or the given one. Each attachment is read again here, so what is stored is exactly what is sent."""
+        """A question, in a new conversation or the given one. Each attachment is read again here, so what is stored is exactly what is sent, and must still be what was shown when it was attached."""
         r = self._revision(rev_id)
         if chat_id is not None:
             c = self._chat(chat_id)
             if (c["project"], c["iid"]) != (r["project"], r["iid"]):
                 raise AppError(404, "not_found", "That chat belongs to another merge request.")
         sent = [self.chat_attachment(rev_id, a) for a in attachments]
+        for a, s in zip(attachments, sent):
+            if a.get("sha") != s["sha"]:
+                raise AppError(409, "changed", f"{s['label']} has changed since it was attached. Remove it and attach it again to see what will be sent.")
         try:
             return self.chat(self.answers.ask(rev_id, question, sent, name, chat_id, (r["instance"], r["project"], r["iid"])))
         except reviewer.Refused as e:
