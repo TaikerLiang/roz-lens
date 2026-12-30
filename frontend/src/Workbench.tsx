@@ -148,7 +148,7 @@ function Loaded({ id, prefs, save, demo, rev }: Props & { rev: Revision }) {
       {tab?.kind === 'file' && <FilePane key={key} {...pane!} openCommit={sha => open({ kind: 'diff', path: tab.path, commit: sha })} />}
     </main>
     {prefs.right_open ? <Divider flip label="Resize review panel" value={prefs.right} min={240} max={800} onChange={right => save({ right })} /> : <span />}
-    <ReviewPanel rev={rev} expanded={prefs.right_open} setExpanded={right_open => save({ right_open })} show={right} setShow={setRight} jump={(path, at) => { openDiff(path, null); jumpTo(path, at) }} tab={tab} />
+    <ReviewPanel rev={rev} expanded={prefs.right_open} setExpanded={right_open => save({ right_open })} show={right} setShow={setRight} jump={(path, at) => { openDiff(path, null); jumpTo(path, at) }} goto={h => goto(h)} tab={tab} />
     {dialog === 'quick' && <QuickOpen id={id} changed={rev.files} close={() => setDialog(null)} open={(path, full) => full ? openFile(path) : openDiff(path, null)} />}
     {dialog === 'palette' && <Palette commands={commands} close={() => setDialog(null)} />}
     {dialog === 'help' && <Help close={() => setDialog(null)} navigation={!!navigation?.enabled} />}

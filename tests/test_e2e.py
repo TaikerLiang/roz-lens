@@ -1052,3 +1052,43 @@ def test_what_is_written_while_a_question_is_being_sent_is_kept(app, visit):
     finally:
         app.service.ask_chat = ask
         fake.close()
+
+
+def test_chat_steps_are_shown_as_they_happen_and_after_a_reload(app, visit):
+    """Issue #36: what the model reads by itself is a line per step between the question and the answer, live and after a reload, in both themes;
+    a read opens that file at that line."""
+    import threading
+
+    from playwright.sync_api import expect
+    from test_ai import JAVA, KEY, Fake
+    fake = Fake()
+    try:
+        with app.client() as c:
+            c.put("/api/ai/models/Fast", json={"address": fake.address, "model": "model-a", "key": KEY})
+        page = visit(app)
+        open_mr(page)
+        page.get_by_role("tab", name="Chat").click()
+        fake.calls, fake.modes, fake.go = [[("read_file", {"path": JAVA, "start_line": 20, "end_line": 30}), ("search", {"text": "RetryPolicy"})], [("read_file", {"path": "../secret"})]], ["ok", "ok", "slow"], threading.Event()
+        fake.pieces = ["It retries ", "on timeouts."]
+        box = page.get_by_label("Ask about this merge request")
+        box.fill("How does it retry?")
+        box.press("Enter")
+        steps = page.get_by_role("list", name="Steps").get_by_role("listitem")
+        expect(steps).to_have_text([f"Read {JAVA} (lines 20–30 of 73)", 'Searched "RetryPolicy" — 4 matches', "Refused to read ../secret: Paths cannot contain '..': only files inside the repository can be read."])
+        assert page.get_by_role("button", name="Stop").count() == 1  # still answering: the steps came first
+        fake.go.set()
+        page.get_by_role("article", name="Answer").get_by_text("It retries on timeouts.").wait_for()
+        error = page.locator(".steps .error").evaluate("e => getComputedStyle(e).color")
+        assert error != page.locator(".steps li").first.evaluate("e => getComputedStyle(e).color")
+        page.reload()
+        page.get_by_role("tab", name="Chat").click()
+        expect(steps).to_have_count(3)  # kept with the answer
+        light = steps.first.evaluate("e => getComputedStyle(e).color")
+        page.emulate_media(color_scheme="dark")
+        page.wait_for_function("([e, c]) => getComputedStyle(e).color !== c", arg=[steps.first.element_handle(), light])
+        steps.first.get_by_role("button").click()  # a read opens that file at that line
+        page.locator(".tab.selected", has_text="PaymentService.java file").wait_for()
+        page.locator(".pane[data-side=file] .row-picked").wait_for()
+        assert steps.nth(1).get_by_role("button").count() == 0 and {m for m, _ in app.service.demo.requests} == {"GET"}
+    finally:
+        fake.close()

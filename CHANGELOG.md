@@ -2,6 +2,11 @@
 
 Notable changes to Roz Lens (called Review Workbench in 0.1.0), newest first. Numbers such as #11 are pull requests or issues; AD-n are entries in [DECISIONS.md](DECISIONS.md).
 
+## Unreleased
+
+### Added
+- The chat can read the repository by itself while it answers: read a file, search the code, list a folder, and find definitions or references when code navigation is on. Every step is shown as a line between the question and the answer as it happens, kept with the answer and clickable to open the file; there is no approval per read, and Stop works at any moment. Reads come only from the commit being reviewed; nothing is run, written or fetched. At most 10 steps and 200,000 characters per answer. A model service that refuses tool calling gets the question again without tools, with a note in the answer. Tool calling must be turned on in the service, for example `--enable-auto-tool-choice --tool-call-parser hermes` in vLLM for Qwen3. Reviews are unchanged (issue #36, AD-29).
+
 ## 0.3.0 (2026-12-30)
 
 Changes up to and including #35.

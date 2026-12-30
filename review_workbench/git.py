@@ -234,14 +234,16 @@ def blob(repo, sha, path):
     return run(repo, "cat-file", "blob", meta[2].decode())
 
 
-def search(repo, sha, query, regex=False, case=False, glob=""):
-    """git grep at a pinned commit. Returns (hits, truncated)."""
-    args = ["grep", "-n", "-I", "-z", "--column", "--full-name", "-E" if regex else "-F"]
+def search(repo, sha, query, regex=False, case=False, glob="", path=""):
+    """git grep at a pinned commit, in one folder or file when path is given. Returns (hits, truncated)."""
+    args = ["grep", "-n", "-I", "-z", "--column", "--full-name", "--no-textconv", "-E" if regex else "-F"]
     if not case:
         args.append("-i")
     args += ["-e", query, sha, "--"]
     if glob:
         args.append(":(glob)" + (glob if "/" in glob else "**/" + glob))
+    if path:
+        args.append(":(literal)" + path)
     p = subprocess.Popen(["git", *HARDEN, "-C", str(repo), *args], env={**ENV, "LC_ALL": "C.UTF-8"}, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     timed_out = threading.Event()
     timer = threading.Timer(20, lambda: (timed_out.set(), p.kill()))
