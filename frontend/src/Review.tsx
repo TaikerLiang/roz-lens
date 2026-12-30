@@ -169,14 +169,14 @@ export const Composer = ({ rev, target, writing, onCreated, onClose }: { rev: Re
 
 /** Collapsed, it is a narrow strip with the button that opens it. What is inside stays, so a reply or an edit in progress is not lost. */
 export type PanelTab = 'discussions' | 'drafts' | 'ai' | 'chat'
-export function ReviewPanel({ rev, expanded, setExpanded, show, setShow, jump, tab }: { rev: Revision; expanded: boolean; setExpanded: (on: boolean) => void; show: PanelTab; setShow: (s: PanelTab) => void; jump: (path: string, at: At) => void; tab?: Tab }) {
+export function ReviewPanel({ rev, expanded, setExpanded, show, setShow, jump, goto, tab }: { rev: Revision; expanded: boolean; setExpanded: (on: boolean) => void; show: PanelTab; setShow: (s: PanelTab) => void; jump: (path: string, at: At) => void; goto: (at: { path: string; line: number }) => void; tab?: Tab }) {
   const threads = useThreads(rev), drafts = useDrafts(rev), [writing, setWriting] = useState<Writing | null>(null), [, created] = useState(0), [hide, setHide] = useState(false)
   const all = threads.data?.threads ?? [], open = all.filter(t => t.resolvable && !t.resolved).length
   const mine = (drafts.data ?? []).filter(d => d.revision_id === rev.id && d.id !== writing?.id), older = (drafts.data ?? []).filter(d => d.revision_id !== rev.id)
   return <aside className="side" aria-label="Review">
     <div className="panel-head"><button className="quiet" aria-expanded={expanded} aria-label={expanded ? 'Collapse the review panel' : 'Expand the review panel'} title={expanded ? 'Collapse the review panel' : 'Expand the review panel'} onClick={() => setExpanded(!expanded)}>{expanded ? '»' : '«'}</button>
       <div className="switch" role="tablist" hidden={!expanded}><button role="tab" aria-selected={show === 'discussions'} onClick={() => setShow('discussions')}>Discussions{threads.data && ` (${open} open)`}</button><button role="tab" aria-selected={show === 'drafts'} onClick={() => setShow('drafts')}>My drafts{drafts.data && ` (${drafts.data.length})`}</button><button role="tab" aria-selected={show === 'ai'} onClick={() => setShow('ai')}>AI</button><button role="tab" aria-selected={show === 'chat'} onClick={() => setShow('chat')}>Chat</button></div></div>
-    <div className="panel-body" hidden={!expanded}>{show === 'chat' ? <Chat key={rev.id} rev={rev} tab={tab} showDrafts={() => setShow('drafts')} /> : show === 'ai' ? <AiReview key={rev.id} rev={rev} jump={jump} /> : show === 'discussions' ? <div className="scroll list">
+    <div className="panel-body" hidden={!expanded}>{show === 'chat' ? <Chat key={rev.id} rev={rev} tab={tab} showDrafts={() => setShow('drafts')} goto={goto} /> : show === 'ai' ? <AiReview key={rev.id} rev={rev} jump={jump} /> : show === 'discussions' ? <div className="scroll list">
       <div className="listbar"><label className="check"><input type="checkbox" checked={hide} onChange={e => setHide(e.target.checked)} /> Hide resolved</label><button onClick={() => threads.refetch()} disabled={threads.isFetching}>Refresh</button></div>
       {threads.error && <Failure error={threads.error} retry={() => threads.refetch()} />}{threads.isPending && <Busy>Loading discussions…</Busy>}
       {threads.isSuccess && !all.length && <p className="hint">No discussions yet.</p>}

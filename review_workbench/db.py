@@ -69,6 +69,9 @@ MIGRATIONS = [
         received INTEGER NOT NULL DEFAULT 0, thinking INTEGER NOT NULL DEFAULT 0, model_reported TEXT, input_tokens INTEGER, output_tokens INTEGER, finish TEXT, ms INTEGER, error TEXT,
         created_at TEXT NOT NULL, started_at TEXT, finished_at TEXT)""",
      "CREATE UNIQUE INDEX chat_one_answer ON chat_message(chat_id) WHERE status='ANSWERING'"],
+    # What the model read by itself while answering (issue #36, AD-29): one line per tool call, as shown, never what the tool returned; and a note
+    # when the model service refused tool calling and the question was answered without tools.
+    ["ALTER TABLE chat_message ADD COLUMN steps TEXT NOT NULL DEFAULT '[]'", "ALTER TABLE chat_message ADD COLUMN note TEXT"],
 ]
 
 

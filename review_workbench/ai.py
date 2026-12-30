@@ -168,6 +168,18 @@ class Reply:
     model: str | None = None  # the model the service says it used
     finish: str | None = None  # "stop", or "length" when the answer was cut at the limit
     usage: dict = field(default_factory=dict)  # input and output tokens, when the service reports them
+    tool_calls: list = field(default_factory=list)  # the functions the model asks for: [{id, type: function, function: {name, arguments}}], arguments as JSON text
+
+
+def size(messages):
+    """Characters a request sends: each message's text and the functions an answer asked for."""
+    return sum(len(m["content"]) + (len(json.dumps(m["tool_calls"])) if "tool_calls" in m else 0) for m in messages)
+
+
+def _calls(raw):
+    """Function calls as one whole answer names them, in the shape a later request sends them back; anything else is left out."""
+    return [{"id": c.get("id") if isinstance(c.get("id"), str) else "", "type": "function", "function": {k: f.get(k) if isinstance(f.get(k), str) else "" for k in ("name", "arguments")}}
+            for c in raw if isinstance(c, dict) and isinstance(f := c.get("function"), dict)] if isinstance(raw, list) else []
 
 
 class Stream:
@@ -183,7 +195,7 @@ class Stream:
         self._call.end()
 
     def __iter__(self):
-        done, size, call = False, 0, self._call
+        done, size, call, calls = False, 0, self._call, {}
         try:
             if call.ended:  # closed before it was sent
                 raise AIError("cut_short")
@@ -209,14 +221,21 @@ class Stream:
                     delta = choice.get("delta") or {}
                     piece = delta.get("content") or ""
                     thoughts = [v for k, v in delta.items() if k not in ("role", "content") and isinstance(v, str)]  # reasoning_content, reasoning, or however a service names it
+                    asked = delta.get("tool_calls") or []  # a function call arrives in pieces: its id and name first, then its arguments a few characters at a time
                     self.reply.finish = choice.get("finish_reason") or self.reply.finish
-                    size += len(piece.encode()) + sum(len(t.encode()) for t in thoughts)
+                    size += len(piece.encode()) + sum(len(t.encode()) for t in thoughts) + (len(json.dumps(asked)) if asked else 0)
                     if size > MAX_OUTPUT:
                         raise AIError("too_large")
+                    for c in asked:
+                        one = calls.setdefault(c.get("index", len(calls)), {"id": "", "type": "function", "function": {"name": "", "arguments": ""}})
+                        f = c.get("function") or {}
+                        one["id"], one["function"]["name"] = c.get("id") or one["id"], f.get("name") or one["function"]["name"]
+                        one["function"]["arguments"] += f.get("arguments") or ""
                     self.thinking += sum(map(len, thoughts))
                     self.reply.text += piece
-                    if piece or any(thoughts):
+                    if piece or any(thoughts) or asked:
                         yield piece
+            self.reply.tool_calls = _calls([calls[k] for k in sorted(calls)])
             if call.ended:
                 raise self._g._stopped(call)
             if not (done or self.reply.finish):
@@ -247,7 +266,7 @@ def _whole(raw):
     try:
         data = json.loads(raw)
         choice = data["choices"][0]
-        reply = Reply(text=choice["message"].get("content") or "", finish=choice.get("finish_reason"))
+        reply = Reply(text=choice["message"].get("content") or "", finish=choice.get("finish_reason"), tool_calls=_calls(choice["message"].get("tool_calls")))
         if not isinstance(reply.text, str):
             raise TypeError
         _usage(reply, data)
@@ -289,8 +308,10 @@ class Gateway:
         try:
             return self._open(request, timeout=self.limit)
         except urllib.error.HTTPError as e:
+            raw = b""
             try:
-                said = json.loads(e.read(65536))
+                raw = e.read(65536)
+                said = json.loads(raw)
                 error = said.get("error") or said.get("message")
             except (ValueError, AttributeError, OSError, http.client.HTTPException):
                 error = None
@@ -309,7 +330,8 @@ class Gateway:
             if e.code == 400 and "chat_template_kwargs" in body and "chat_template_kwargs" in said:  # not sent again without it: turning thinking off was the user's choice
                 raise AIError("thinking_refused", e.code, self._clean(error)) from None
             failure = AIError("not_found" if e.code == 404 else "rejected" if e.code < 500 else "http_error", e.code, self._clean(error))
-            failure.refused = "max_tokens" if e.code == 400 and "max_completion_tokens" in said else "stream_options" if e.code == 400 and "stream_options" in said else None
+            failure.refused = "max_tokens" if e.code == 400 and "max_completion_tokens" in said else "stream_options" if e.code == 400 and "stream_options" in said else \
+                "tools" if e.code in (400, 422) and "tools" in body and "tool" in (said + raw.decode("utf-8", "replace")).lower() else None  # the caller asks again without them
             raise failure from None
         except (OSError, http.client.HTTPException) as e:  # URLError, certificate errors and timeouts are OSErrors too
             if call.ended:
@@ -317,13 +339,15 @@ class Gateway:
             reason = e.reason if isinstance(e, urllib.error.URLError) else e
             raise (AIError("tls_error") if isinstance(reason, ssl.SSLError) else self._late() if isinstance(reason, TimeoutError) else AIError("unreachable")) from None
 
-    def _body(self, messages, max_tokens, json_output, stream):
-        ok = isinstance(messages, list) and messages and all(isinstance(m, dict) and m.get("role") in ("system", "user", "assistant") and isinstance(m.get("content"), str) and set(m) == {"role", "content"} for m in messages)
-        if not ok or type(max_tokens) is not int or not 1 <= max_tokens <= 100_000:
+    def _body(self, messages, max_tokens, json_output, stream, tools=None):
+        """tools: functions the model may ask for (the chat's, AD-29); then an answer may hold function calls, and later messages their results."""
+        shapes = {("system", "content"), ("user", "content"), ("assistant", "content"), ("assistant", "content", "tool_calls"), ("tool", "content", "tool_call_id")}
+        ok = isinstance(messages, list) and messages and all(isinstance(m, dict) and (m.get("role"), *sorted(set(m) - {"role"})) in shapes and isinstance(m["content"], str) for m in messages)
+        if not ok or type(max_tokens) is not int or not 1 <= max_tokens <= 100_000 or not (tools is None or isinstance(tools, list) and tools):
             raise ValueError("invalid request to a model")
-        if sum(len(m["content"]) for m in messages) > MAX_INPUT:
+        if size(messages) > MAX_INPUT:
             raise AIError("too_long")
-        body = {"model": self.model, "messages": messages, "stream": stream, "max_tokens": max_tokens, **({"response_format": {"type": "json_object"}} if json_output else {})}
+        body = {"model": self.model, "messages": messages, "stream": stream, "max_tokens": max_tokens, **({"response_format": {"type": "json_object"}} if json_output else {}), **({"tools": tools} if tools else {})}
         if stream:
             body["stream_options"] = {"include_usage": True}  # otherwise a stream does not say how many tokens it used
         if self._thinking_off:
@@ -357,6 +381,6 @@ class Gateway:
         finally:
             call.finish()
 
-    def stream(self, messages, max_tokens=4096, json_output=False):
+    def stream(self, messages, max_tokens=4096, json_output=False, tools=None):
         """The answer piece by piece: see Stream."""
-        return Stream(self, self._body(messages, max_tokens, json_output, True))
+        return Stream(self, self._body(messages, max_tokens, json_output, True, tools))

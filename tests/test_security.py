@@ -425,6 +425,13 @@ def test_no_ai_or_remote_assets_and_language_servers_only_in_the_sandbox(app, ap
     assert chats == {("POST", "/api/revisions/{rev}/chats"), ("POST", "/api/revisions/{rev}/chats/{chat_id}/messages"), ("POST", "/api/revisions/{rev}/chat-attachment"), ("GET", "/api/revisions/{rev}/chats"),
                      ("GET", "/api/chats/{chat_id}"), ("POST", "/api/chats/{chat_id}/stop"), ("DELETE", "/api/chats/{chat_id}"), ("POST", "/api/chat/answers/{message}/draft")}
     assert py["api.py"].count("s.ask_chat(") == 2 and py["service.py"].count("self.answers.ask(") == 1
+    # The chat's tools (issue #36, AD-29) run only inside the server's answering: chat.py calls them, service.py makes them for the version a question was
+    # asked on, and no route reaches them. They read one commit through Git objects and run nothing else: no command the model chose, no network, no writes.
+    t = py["tools.py"].split('"""', 2)[2]
+    assert set(re.findall(r'git\.run\(self\.repo, "([\w-]+)"', t)) == {"ls-tree", "cat-file"} and len(re.findall(r"git\.\w+\(", t)) == t.count("git.run(") + t.count("git.search(") + t.count("git.text(") + t.count("git.names(")
+    assert not re.search(r"subprocess|\bopen\(|\bos\.|urllib|socket|gitlab|\.write|unlink|\beval\(|\bexec\(|import (?!json|logging|posixpath|re\b|git\b)", t)
+    assert [n for n, x in py.items() if "tools.Repo(" in x] == ["service.py"] and [n for n, x in py.items() if re.search(r"\btools\.run\(", x)] == ["chat.py"] and "tools" not in py["api.py"]
+    assert not [r.path for r in app.app.routes if re.search(r"tool|read_file|list_folder|grep", r.path)]
     for path, text in code.items():
         urls = {u for u in re.findall(r"https?://[^\s'\"`)<>]+", text) if not re.match(r"http://127\.0\.0\.1|https://(host|gitlab\.example\.com|\w+\.demo\.example|tracker\.example)|http://tracker\.example", u)}
         assert not urls, (path, urls)  # no registry, CDN or other address

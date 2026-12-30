@@ -8,7 +8,7 @@ from datetime import UTC, datetime
 from functools import lru_cache
 from urllib.parse import unquote, urlsplit
 
-from . import ai, chat, git, navigation, review, reviewer
+from . import ai, chat, git, navigation, review, reviewer, tools
 from .diffmap import FileDiff, Unverified
 from .gitlab import PROJECT, GitLabError, ReadClient, WriteClient, check_origin, check_ssh_url
 
@@ -39,7 +39,7 @@ class Service:
         self.db, self.store, self.tokens, self.ca_file, self.demo, self.navigator = db, store, tokens, ca_file, demo, navigator
         self.ai_keys = ai_keys or tokens  # API keys for models: the same kind of store as the GitLab token, secrets.json or memory
         self.reviewer = reviewer.Reviewer(db, self._review_changes, self._gateway_checked)
-        self.answers = chat.Answers(db, self._gateway_checked)  # the chat (AD-28) gets its model the same way as reviews
+        self.answers = chat.Answers(db, self._gateway_checked, self._chat_tools)  # the chat (AD-28) gets its model the same way as reviews, and its tools from here (AD-29)
         self._scopes, self._diffs, self._lock = {}, {}, threading.Lock()  # what GitLab confirmed about each token
         with db.write() as c:  # a comment that was being sent when the app stopped may or may not have arrived
             c.execute("UPDATE draft SET state='unknown' WHERE state='sending'")
@@ -543,9 +543,9 @@ class Service:
     def chat(self, chat_id):
         c, question = self._chat(chat_id), None
         rows = self.db.all("""SELECT m.id, m.role, m.text, m.attachments, m.revision_id, v.version, v.head_sha, m.status, m.name, m.model, m.time_limit, m.received, m.thinking,
-                                     m.finish, m.error, m.created_at, m.started_at, m.finished_at FROM chat_message m JOIN revision v ON v.id=m.revision_id WHERE m.chat_id=? ORDER BY m.id""", chat_id)
+                                     m.finish, m.error, m.steps, m.note, m.created_at, m.started_at, m.finished_at FROM chat_message m JOIN revision v ON v.id=m.revision_id WHERE m.chat_id=? ORDER BY m.id""", chat_id)
         for m in rows:
-            m["attachments"] = json.loads(m["attachments"])
+            m["attachments"], m["steps"] = json.loads(m["attachments"]), json.loads(m["steps"])
             if m["role"] == "user":
                 question = m
             else:
@@ -566,6 +566,20 @@ class Service:
         except (Unverified, AppError, git.GitError):
             return None
         return dict(path=a["path"], side=at[0], line=at[1])
+
+    def _chat_tools(self, rev_id):
+        """What the model may read while answering a question asked on this version: its head commit, through Git objects (tools.py). Definition and
+        references only when code navigation is on and serves a language this version has files in; otherwise they are not offered."""
+        r = self._revision(rev_id)
+        served = set(self.navigation()["languages"])
+        ready = served and any(navigation.LANGUAGES.get(f["path"][f["path"].rfind("."):].lower()) in served for f in git.tree(r["repo"], r["head_sha"]) if "." in f["path"])
+
+        def navigate(op, path, line, column):
+            try:
+                return self.navigate(rev_id, op, path, line, column)
+            except AppError as e:
+                raise tools.ToolError(e.message) from None
+        return tools.Repo(r["repo"], r["head_sha"], navigate if ready else None)
 
     def ask_chat(self, rev_id, question, attachments, name=None, chat_id=None):
         """A question, in a new conversation or the given one. Each attachment is read again here, so what is stored is exactly what is sent, and must still be what was shown when it was attached."""

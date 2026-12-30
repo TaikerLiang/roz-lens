@@ -8,7 +8,10 @@ import { Busy, Failure, short } from './ui'
 export interface Attachment { kind: 'selection' | 'file' | 'diff' | 'finding' | 'discussion'; path?: string; side?: Side; start?: number; end?: number; commit?: string | null; text?: string; finding?: number; discussion?: string; sha?: string; label: string; about: string; chars: number }
 type Ref = Omit<Attachment, 'label' | 'about' | 'chars'>
 type Status = 'DONE' | 'ANSWERING' | 'FAILED' | 'CANCELLED' | 'INTERRUPTED'
-interface Message { id: number; role: 'user' | 'assistant'; text: string; attachments: Attachment[]; revision_id: number; version: number | null; head_sha: string; status: Status; name: string | null; model: string | null; time_limit: number | null; received: number; thinking: number; finish: string | null; error: string | null; started_at: string | null; inline?: { path: string; side: Side; line: number } | null }
+/** One tool the model called while answering (AD-29), as the server describes it: a Read or a Definition names the file and line it leads to. */
+interface Step { tool: string; text: string; state: 'running' | 'done' | 'error' | 'limit'; path?: string; line?: number }
+interface Message { id: number; role: 'user' | 'assistant'; text: string; attachments: Attachment[]; revision_id: number; version: number | null; head_sha: string; status: Status; name: string | null; model: string | null; time_limit: number | null; received: number; thinking: number; finish: string | null; error: string | null; steps: Step[]; note: string | null; started_at: string | null; inline?: { path: string; side: Side; line: number } | null }
+type Goto = (at: { path: string; line: number }) => void
 interface Conversation { id: number; title: string; created_at: string; messages: Message[] }
 interface Model { name: string; address: string; model: string; key: boolean; default: boolean }
 const MAX_REQUEST = 2 ** 20  // the largest request the app accepts (api.py)
@@ -38,13 +41,21 @@ export function selected(path: string, commit: string | null, s: { rows: Row[]; 
 
 const seconds = (s: number) => s < 60 ? `${s} s` : `${Math.floor(s / 60)} min`
 
-function Answer({ m, rev, now, done }: { m: Message; rev: Revision; now: number; done: (error: unknown) => void }) {
+/** What the model read by itself, between the question and the answer. A read or a definition on this version opens that file at that line. */
+const Steps = ({ m, rev, goto }: { m: Message; rev: Revision; goto: Goto }) => <ol className="steps" aria-label="Steps">{m.steps.map((s, i) => {
+  const text = s.state === 'running' && m.status !== 'ANSWERING' ? `${s.text.replace(/…$/, '')} — stopped` : s.text
+  return <li key={i} className={s.state}>{s.path && s.line && m.revision_id === rev.id ? <button className="step-link" title={`Open ${s.path} at line ${s.line}`} onClick={() => goto({ path: s.path!, line: s.line! })}>{text}</button> : <span>{text}</span>}</li>
+})}</ol>
+
+function Answer({ m, rev, now, done, goto }: { m: Message; rev: Revision; now: number; done: (error: unknown) => void; goto: Goto }) {
   const client = useQueryClient(), [copied, setCopied] = useState(false)
   const waited = m.started_at ? Math.max(0, Math.floor((now - Date.parse(m.started_at)) / 1000)) : 0
   const doing = m.received ? `answering… ${m.received.toLocaleString()} characters` : m.thinking ? `thinking… ${m.thinking.toLocaleString()} characters` : 'waiting for the model…'
   const draft = async (inline: boolean) => { try { await api('POST', `/chat/answers/${m.id}/draft`, { inline }); client.invalidateQueries({ queryKey: ['drafts'] }); done(null) } catch (e) { done(e) } }
   const copy = () => navigator.clipboard.writeText(m.text).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1500) }, () => {})
   return <article className="answer" aria-label="Answer">
+    {m.note && <p className="notice">{m.note}</p>}
+    {!!m.steps.length && <Steps m={m} rev={rev} goto={goto} />}
     {m.text && <Markdown text={m.text} />}
     {m.status === 'ANSWERING' && <p className="hint working" role="status">{doing} · {seconds(waited)}{m.time_limit ? ` of ${m.time_limit} min` : ''} · {m.name}</p>}
     {m.error && <p className="notice bad">{m.error}</p>}
@@ -75,7 +86,7 @@ function Attach({ rev, tab }: { rev: Revision; tab?: Tab }) {
 }
 
 /** A conversation with a model about this merge request (AD-28). What is sent is what is shown: the question, the chips above it and the conversation so far. */
-export function Chat({ rev, tab, showDrafts }: { rev: Revision; tab?: Tab; showDrafts: () => void }) {
+export function Chat({ rev, tab, showDrafts, goto }: { rev: Revision; tab?: Tab; showDrafts: () => void; goto: Goto }) {
   const client = useQueryClient(), u = unsentFor(rev), [, redraw] = useState(0), [busy, setBusy] = useState(false), [chosen, setChosen] = useState(''), box = useRef<HTMLTextAreaElement>(null), log = useRef<HTMLDivElement>(null), stick = useRef(true)
   const set = (change: Partial<Unsent>) => { Object.assign(u, change); redraw(n => n + 1) }
   useEffect(() => { const f = () => { redraw(n => n + 1); box.current?.focus() }; addEventListener('rw-chat', f); return () => removeEventListener('rw-chat', f) }, [])
@@ -86,7 +97,7 @@ export function Chat({ rev, tab, showDrafts }: { rev: Revision; tab?: Tab; showD
   const messages = id === null ? [] : conversation.data?.messages ?? [], last = messages.at(-1), answering = last?.status === 'ANSWERING'
   const [now, setNow] = useState(Date.now)
   useEffect(() => { if (!answering) return; const t = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(t) }, [answering])  // the time waited goes on while nothing arrives
-  useEffect(() => { if (stick.current) log.current?.scrollTo({ top: log.current.scrollHeight }) }, [id, messages.length, last?.text, last?.status, last?.thinking])
+  useEffect(() => { if (stick.current) log.current?.scrollTo({ top: log.current.scrollHeight }) }, [id, messages.length, last?.text, last?.status, last?.thinking, last?.steps?.length])
   useEffect(() => { const b = box.current; if (b) { b.style.height = 'auto'; b.style.height = `${Math.min(b.scrollHeight, 200)}px` } }, [u.text])
   const usable = (models.data?.models ?? []).filter(m => m.key), model = usable.find(m => m.name === chosen) ?? usable.find(m => m.default) ?? usable[0]
   const send = async () => {
@@ -125,7 +136,7 @@ export function Chat({ rev, tab, showDrafts }: { rev: Revision; tab?: Tab; showD
         <p className="hint">Ask about the code in this merge request. Select lines and press <kbd>a</kbd> or Ask AI to attach them.</p>
         <div className="suggest">{SUGGESTIONS.map(s => <button key={s} onClick={() => { set({ text: s }); box.current?.focus() }}>{s}</button>)}</div>
       </div>}
-      {messages.map(m => m.role === 'user' ? <Question key={m.id} m={m} rev={rev} /> : <Answer key={m.id} m={m} rev={rev} now={now} done={e => e ? set({ error: e }) : showDrafts()} />)}
+      {messages.map(m => m.role === 'user' ? <Question key={m.id} m={m} rev={rev} /> : <Answer key={m.id} m={m} rev={rev} now={now} goto={goto} done={e => e ? set({ error: e }) : showDrafts()} />)}
     </div>
     <div className="composer">
       {!!u.error && <Failure error={u.error} retry={() => set({ error: null })} />}
@@ -139,7 +150,7 @@ export function Chat({ rev, tab, showDrafts }: { rev: Revision; tab?: Tab; showD
             {answering ? <button className="round send" aria-label="Stop" title="Stop" onClick={stop}><span className="square" /></button>
               : <button className="round send" aria-label="Send" title="Send (Enter)" disabled={!u.text.trim() || busy} onClick={send}>↑</button>}</div>
         </div>
-        <p className="hint fine">Sends the question, its attachments and this chat to <b>{model.model}</b> at {model.address}. Kept on this computer only.</p></>}
+        <p className="hint fine">Sends the question, its attachments and this chat to <b>{model.model}</b> at {model.address}, and what the model reads of this version by itself. Kept on this computer only.</p></>}
     </div>
   </div>
 }
