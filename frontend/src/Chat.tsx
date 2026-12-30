@@ -36,29 +36,16 @@ export function selected(path: string, commit: string | null, s: { rows: Row[]; 
   return { kind: 'selection', path, commit, side: on, start: numbers[0], end: numbers.at(-1), text: s.text.map((t, i) => side ? t : sign[s.rows[i][0]] + t).join('\n') }
 }
 
-/** Adds a name and a Copy button to each code block of an answer. The HTML is the sanitised Markdown; only text and a button are added. */
-function decorate(root: HTMLElement | null) {
-  for (const pre of root?.querySelectorAll<HTMLElement>('.markdown pre') ?? []) {
-    if (pre.parentElement?.classList.contains('code')) continue
-    const code = pre.querySelector('code'), language = /\blanguage-([\w:+-]+)/.exec(code?.className ?? '')?.[1] ?? 'code'
-    const box = document.createElement('div'), head = document.createElement('div'), name = document.createElement('span'), copy = document.createElement('button')
-    box.className = 'code'; head.className = 'code-head'; name.textContent = language; copy.type = 'button'; copy.className = 'quiet'; copy.textContent = 'Copy'; copy.setAttribute('aria-label', `Copy the ${language} code`)
-    copy.onclick = () => navigator.clipboard.writeText((code ?? pre).textContent ?? '').then(() => { copy.textContent = 'Copied'; setTimeout(() => { copy.textContent = 'Copy' }, 1500) }, () => { copy.textContent = 'Could not copy' })
-    head.append(name, copy); pre.replaceWith(box); box.append(head, pre)
-  }
-}
-
 const seconds = (s: number) => s < 60 ? `${s} s` : `${Math.floor(s / 60)} min`
 
 function Answer({ m, rev, now, done }: { m: Message; rev: Revision; now: number; done: (error: unknown) => void }) {
-  const body = useRef<HTMLDivElement>(null), client = useQueryClient(), [copied, setCopied] = useState(false)
-  useEffect(() => decorate(body.current), [m.text])
+  const client = useQueryClient(), [copied, setCopied] = useState(false)
   const waited = m.started_at ? Math.max(0, Math.floor((now - Date.parse(m.started_at)) / 1000)) : 0
   const doing = m.received ? `answering… ${m.received.toLocaleString()} characters` : m.thinking ? `thinking… ${m.thinking.toLocaleString()} characters` : 'waiting for the model…'
   const draft = async (inline: boolean) => { try { await api('POST', `/chat/answers/${m.id}/draft`, { inline }); client.invalidateQueries({ queryKey: ['drafts'] }); done(null) } catch (e) { done(e) } }
   const copy = () => navigator.clipboard.writeText(m.text).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1500) }, () => {})
   return <article className="answer" aria-label="Answer">
-    {m.text && <div ref={body}><Markdown text={m.text} /></div>}
+    {m.text && <Markdown text={m.text} />}
     {m.status === 'ANSWERING' && <p className="hint working" role="status">{doing} · {seconds(waited)}{m.time_limit ? ` of ${m.time_limit} min` : ''} · {m.name}</p>}
     {m.error && <p className="notice bad">{m.error}</p>}
     {m.status === 'CANCELLED' && <p className="hint">Stopped.</p>}
