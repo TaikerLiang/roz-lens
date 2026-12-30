@@ -993,3 +993,39 @@ def test_chats_are_added_to_a_database_at_version_9(tmp_path, monkeypatch):
     with new.write() as c:
         c.execute("DELETE FROM chat")
     assert new.all("SELECT * FROM chat_message") == []
+
+
+def test_a_stopped_answer_is_final_before_the_next_question_is_sent(app, rev):
+    """Codex review of #34: what arrives after Stop is not added to the answer, so the next question sends the answer as it is shown, and it stays so."""
+    gate, sent = threading.Event(), []
+
+    class Stream:
+        def __init__(self, pieces):
+            self.pieces, self.reply, self.thinking = pieces, ai.Reply(), 0
+
+        def __iter__(self):
+            for i, piece in enumerate(self.pieces):
+                if i:
+                    gate.wait(10)  # the next piece arrives only after the test has stopped the answer and asked again
+                self.reply.text += piece
+                yield piece
+
+        def close(self):
+            pass
+
+    class Gateway:
+        def stream(self, messages, max_tokens):
+            sent.append(messages)
+            return Stream(["first", " second"] if len(sent) == 1 else ["ok"])
+
+    answers = chat.Answers(app.service.db, lambda name: (Gateway(), dict(name="fast", model="model-a", time_limit=10, thinking_off=False)))
+    r = app.service.db.one("SELECT instance, project, iid FROM revision WHERE id=?", rev)
+    chat_id = answers.ask(rev, "Why?", [], "fast", mr=(r["instance"], r["project"], r["iid"]))
+    text = lambda: [m["text"] for m in app.service.db.all("SELECT text FROM chat_message WHERE chat_id=? AND role='assistant' ORDER BY id", chat_id)]  # noqa: E731
+    until(lambda: text() == ["first"])
+    answers.stop(chat_id)
+    answers.ask(rev, "And then?", [], "fast", chat_id=chat_id)
+    gate.set()
+    until(lambda: not answers._events)
+    assert sent[1][2] == {"role": "assistant", "content": "first"} and text() == ["first", "ok"]
+    assert [m["status"] for m in app.service.db.all("SELECT status FROM chat_message WHERE chat_id=? AND role='assistant' ORDER BY id", chat_id)] == ["CANCELLED", "DONE"]

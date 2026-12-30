@@ -98,12 +98,14 @@ class Answers:
             stream = self._streams.get(row["id"])
         if stream:
             stream.close()  # also ends a request still waiting for the model to start answering
-        with self.db.write() as c:  # at once, so that the next question can be asked; the answer keeps what had arrived
-            c.execute("UPDATE chat_message SET status='CANCELLED', finished_at=? WHERE id=? AND status='ANSWERING'", (now(), row["id"]))
+        text = stream.reply.text if stream else None
+        with self.db.write() as c:  # at once, so that the next question can be asked; the answer keeps what had arrived, and from now on nothing else
+            c.execute("UPDATE chat_message SET status='CANCELLED', finished_at=?, text=COALESCE(?, text), received=COALESCE(?, received) WHERE id=? AND status='ANSWERING'",
+                      (now(), text, None if text is None else len(text), row["id"]))
 
     def _set(self, answer, **values):
         with self.db.write() as c:
-            c.execute(f"UPDATE chat_message SET {', '.join(k + '=?' for k in values)} WHERE id=?", (*values.values(), answer))
+            c.execute(f"UPDATE chat_message SET {', '.join(k + '=?' for k in values)} WHERE id=? AND status='ANSWERING'", (*values.values(), answer))  # a stopped answer is final
 
     def _work(self, answer, name, gateway, sent, event):
         started, last, stream, status, result, error = time.monotonic(), 0.0, None, "FAILED", "failed", None
@@ -140,7 +142,7 @@ class Answers:
             try:
                 with self.db.write() as c:
                     c.execute("INSERT INTO ai_log(at, name, purpose, result, input_tokens, output_tokens, ms) VALUES(?,?,?,?,?,?,?)", (now(), name, "chat", result, reply.usage.get("input"), reply.usage.get("output"), ms))
-                    c.execute("""UPDATE chat_message SET text=?, received=?, thinking=?, model_reported=?, input_tokens=?, output_tokens=?, finish=?, ms=?, error=?, finished_at=COALESCE(finished_at, ?),
+                    c.execute("""UPDATE chat_message SET text=CASE WHEN status='ANSWERING' THEN ? ELSE text END, received=CASE WHEN status='ANSWERING' THEN ? ELSE received END, thinking=?, model_reported=?, input_tokens=?, output_tokens=?, finish=?, ms=?, error=?, finished_at=COALESCE(finished_at, ?),
                                  status=CASE WHEN status='ANSWERING' THEN ? ELSE status END WHERE id=?""",
                               (reply.text, len(reply.text), getattr(stream, "thinking", 0), reply.model, reply.usage.get("input"), reply.usage.get("output"), reply.finish, ms, error, now(), status, answer))
             finally:

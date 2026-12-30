@@ -939,3 +939,35 @@ def test_a_chat_selection_ends_where_it_was_selected_and_a_question_too_large_to
     expect(page.get_by_role("complementary", name="Review").get_by_role("alert")).to_contain_text("The selected lines attached are too large to send together: 1.0 MB, and at most 1 MB can be sent in one question.")
     assert sent == [] and app.service.db.all("SELECT * FROM chat") == []
     expect(box).to_have_value("Why?")  # nothing written is lost
+
+
+def test_what_is_written_while_a_question_is_being_sent_is_kept(app, visit):
+    """Codex review of #34: only the question that was sent and its attachments leave the composer when the server takes it."""
+    import threading
+
+    from playwright.sync_api import expect
+    from test_ai import KEY, Fake
+    fake, taken, ask = Fake(), threading.Event(), app.service.ask_chat
+    app.service.ask_chat = lambda *a, **k: (taken.wait(10), ask(*a, **k))[1]  # the server takes its time to accept the question
+    try:
+        with app.client() as c:
+            c.put("/api/ai/models/Fast", json={"address": fake.address, "model": "model-a", "key": KEY})
+        page = visit(app)
+        open_mr(page)
+        open_file(page, "PaymentService.java")
+        page.get_by_role("tab", name="Chat").click()
+        box = page.get_by_label("Ask about this merge request")
+        box.fill("First question")
+        box.press("Enter")
+        box.fill("Second question")  # while the first is being sent
+        select(page, "new", "private final RetryPolicy retry", "private final Sleeper sleeper")
+        page.get_by_role("button", name="Ask AI").click()
+        page.get_by_role("list", name="Attached").get_by_text("PaymentService.java:18–19").wait_for()
+        taken.set()
+        page.get_by_role("article", name="Answer").get_by_text("Hello there").wait_for()
+        expect(box).to_have_value("Second question")
+        expect(page.get_by_role("list", name="Attached").get_by_role("listitem")).to_have_text(["PaymentService.java:18–19✕"])
+        assert fake.requests[0][2]["messages"][1]["content"] == "First question"
+    finally:
+        app.service.ask_chat = ask
+        fake.close()

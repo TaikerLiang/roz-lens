@@ -105,13 +105,15 @@ export function Chat({ rev, tab, showDrafts }: { rev: Revision; tab?: Tab; showD
   const send = async () => {
     if (!u.text.trim() || busy || answering || !model) return
     setBusy(true); set({ error: null }); stick.current = true
+    const sending = { text: u.text, attachments: u.attachments }, from = u.chat
     try {
       const body = { question: u.text, attachments: u.attachments.map(({ label: _l, about: _a, chars: _c, ...ref }) => ref.kind === 'selection' ? ref : { ...ref, text: undefined }), name: model.name }
       // selected lines travel with the question, and the app takes requests of at most 1 MB: say so here rather than send what would be refused
       const size = new Blob([JSON.stringify(body)]).size
       if (size > MAX_REQUEST) throw new Error(`The selected lines attached are too large to send together: ${(size / 2 ** 20).toFixed(1)} MB, and at most 1 MB can be sent in one question. Remove a selection, or attach the whole file or its changes instead.`)
       const c = await api<Conversation>('POST', id === null ? `/revisions/${rev.id}/chats` : `/revisions/${rev.id}/chats/${id}/messages`, body)
-      client.setQueryData(['chat', c.id], c); set({ chat: c.id, text: '', attachments: [] }); client.invalidateQueries({ queryKey: ['chats', rev.id] })
+      // only what was sent is cleared: what was written, attached or chosen while it was being sent stays
+      client.setQueryData(['chat', c.id], c); set({ chat: u.chat === from ? c.id : u.chat, text: u.text === sending.text ? '' : u.text, attachments: u.attachments.filter(a => !sending.attachments.includes(a)) }); client.invalidateQueries({ queryKey: ['chats', rev.id] })
     } catch (e) { set({ error: e }) } finally { setBusy(false) }
   }
   const stop = async () => { try { await api('POST', `/chats/${id}/stop`) } catch (e) { set({ error: e }) } client.invalidateQueries({ queryKey: ['chat', id] }) }
