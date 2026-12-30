@@ -197,7 +197,7 @@ class Repo:
         if not 1 <= column <= len(lines[line - 1]) + 1:
             raise ToolError(f"Line {line} of {real} has {len(lines[line - 1])} characters.")
         name = name or (re.match(r"[\w$]*", lines[line - 1][column - 1:]).group() or f"column {column}")
-        found = self.navigate(op, real, line, column)
+        found = self.navigate(op, real, line, len(lines[line - 1][:column - 1].encode("utf-16-le")) // 2 + 1)  # language servers count UTF-16 units, like the editor
         places = found["places"][:MAX_PLACES]
         where = [f"{p['path']}:{p['line']}: {p['text']}" for p in places]
         notes = ([f"[{found['total']:,} places; these are the first {MAX_PLACES}.]"] if found["total"] > MAX_PLACES else []) + \

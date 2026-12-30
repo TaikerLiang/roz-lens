@@ -1146,6 +1146,18 @@ def test_tool_calls_that_are_not_understood_are_answered_with_an_error(tmp_path)
     assert all(set(t) == {"type", "function"} and t["type"] == "function" and t["function"]["parameters"]["additionalProperties"] is False for t in repo.schema)
 
 
+def test_a_column_is_sent_to_the_language_server_in_utf16_units(tmp_path):
+    """Codex review of #37: a character outside the BMP before the name is two units for a language server, one for Python."""
+    from conftest import make_repo
+    (tmp_path / "e").mkdir()
+    r, (sha,), _ = make_repo(tmp_path / "e", [{"A.java": 'String label = "😀"; target();\n'}])
+    asked = []
+    nav = tools.Repo(r, sha, lambda *a: asked.append(a) or {"places": [], "total": 0, "outside": 0})
+    assert call(nav, "definition", path="A.java", line=1, symbol="target")[1]["text"] == "Definition of target: not found"
+    assert call(nav, "references", path="A.java", line=1, symbol="21")[1]["text"] == "References to target — 0 places"  # a column the model counted in characters
+    assert asked == [("definition", "A.java", 1, 22), ("references", "A.java", 1, 22)]
+
+
 def test_definition_and_references_ask_the_language_server_when_it_is_ready(tmp_path):
     repo, r, sha = synthetic(tmp_path)
     asked = []
