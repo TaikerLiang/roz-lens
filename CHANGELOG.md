@@ -2,7 +2,9 @@
 
 Notable changes to Roz Lens (called Review Workbench in 0.1.0), newest first. Numbers such as #11 are pull requests or issues; AD-n are entries in [DECISIONS.md](DECISIONS.md).
 
-## Unreleased
+## 0.3.0 (2026-12-30)
+
+Changes up to and including #35.
 
 ### Added
 - A **Chat** tab in the review panel to ask the model about the code during a review. Select lines and press **a** or **Ask AI**, use **Ask about this** on a finding or a discussion, or just type; attach the open file's changes, the whole file or the diff of this version with **+**. Every attachment is shown, and can be removed, before it is sent; only what is shown and the conversation so far are sent. Answers stream with progress and **Stop**, have code blocks with **Copy**, and can become a local draft. Conversations are kept per merge request on this computer (never sent to GitLab) and can be switched and deleted. This widens what may be sent to a model for the chat only; reviews stay diff-only (issue #32, AD-28).
