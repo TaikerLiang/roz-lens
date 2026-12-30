@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 from functools import lru_cache
 from urllib.parse import unquote, urlsplit
 
-from . import ai, git, navigation, review, reviewer
+from . import ai, chat, git, navigation, review, reviewer
 from .diffmap import FileDiff, Unverified
 from .gitlab import PROJECT, GitLabError, ReadClient, WriteClient, check_origin, check_ssh_url
 
@@ -38,6 +38,7 @@ class Service:
         self.db, self.store, self.tokens, self.ca_file, self.demo, self.navigator = db, store, tokens, ca_file, demo, navigator
         self.ai_keys = ai_keys or tokens  # API keys for models: the same kind of store as the GitLab token, secrets.json or memory
         self.reviewer = reviewer.Reviewer(db, self._review_changes, self._gateway_checked)
+        self.answers = chat.Answers(db, self._gateway_checked)  # the chat (AD-28) gets its model the same way as reviews
         self._scopes, self._diffs, self._lock = {}, {}, threading.Lock()  # what GitLab confirmed about each token
         with db.write() as c:  # a comment that was being sent when the app stopped may or may not have arrived
             c.execute("UPDATE draft SET state='unknown' WHERE state='sending'")
@@ -373,7 +374,7 @@ class Service:
         return m
 
     def _gateway(self, name, test=False):
-        """The one place a model's key is read: for the connection test here, and for reviews in reviewer.py. A test waits at most two minutes."""
+        """The one place a model's key is read: for the connection test here, for reviews in reviewer.py and for the chat in chat.py. A test waits at most two minutes."""
         m = self._ai_model(name)
         limit = min(m["time_limit"] * 60, ai.TEST_LIMIT) if test else m["time_limit"] * 60
         return ai.Gateway(m["address"], self.ai_keys.get("ai:" + m["name"]), m["model"], self.ca_file, limit, bool(m["thinking_off"])), m
@@ -465,6 +466,149 @@ class Service:
     def _close_finding(self, finding_id, state, draft_id=None):
         with self.db.write() as c:
             c.execute("UPDATE ai_finding SET state=?, draft_id=? WHERE id=?", (state, draft_id, finding_id))
+
+    # --- chat with a model (issue #32, AD-28): sends what the user typed and attached, and the conversation so far; kept here, never sent to GitLab ---
+    def chat_attachment(self, rev_id, a):
+        """What one attachment holds at this version, and the names it is shown and sent under. A selection brings its own text, the lines the user selected."""
+        r, kind, path = self._revision(rev_id), a["kind"], a.get("path")
+        name = path and path.split("/")[-1]
+        if kind in ("selection", "file") and not path or kind == "finding" and not a.get("finding") or kind == "discussion" and not a.get("discussion") or \
+                kind == "selection" and (a.get("side") not in ("old", "new") or not a.get("start") or not a.get("end") or a["end"] < a["start"] or a.get("text") is None):
+            raise AppError(422, "invalid", "That attachment is not complete.")
+        keep = {k: a.get(k) for k in ("path", "side", "start", "end", "commit", "finding", "discussion") if a.get(k) is not None}
+        if kind == "selection":
+            commit = a.get("commit") or ""
+            span, where = f"{a['start']}–{a['end']}" if a["end"] != a["start"] else str(a["start"]), f" since {commit[6:14]}" if commit.startswith("since:") else f" in commit {commit[:8]}" if commit else ""
+            label, text = f"{name}:{span}{' (old version)' if a['side'] == 'old' else ''}{where}", a["text"]
+            about = f"{path}, line{'s' if a['end'] != a['start'] else ''} {span} of the {a['side']} version{where}"
+        elif kind == "file":
+            shown = self.file(rev_id, path)
+            if "unavailable" in shown:
+                raise AppError(409, "unavailable", shown["unavailable"])
+            label, about, text = f"{name} (whole file)", f"{path}, the whole file at this version", shown["text"]
+        elif kind == "diff":
+            files = [f for f in changed_files(r["repo"], r["base_sha"], r["head_sha"]) if path in (None, f["path"])]
+            if path and not files:
+                raise AppError(404, "not_found", "That file is not changed here.")
+            changes = []
+            for f in files:
+                try:
+                    changes.append(review.Change(f["path"], f["status"], self._diff(r, f["path"]).rows))
+                except Unverified as e:  # binary, too large, or not a regular file
+                    changes.append(review.Change(f["path"], f["status"], skipped=str(e)))
+            parts, coverage = review.plan(changes, review.Profile("chat", "diff-1", chat.ATTACHMENT_CHARS, 1, 1))
+            label = f"Changes to {name}" if path else "Diff of this version"
+            if any(c["state"] in ("partly", "not_covered") for c in coverage):
+                raise AppError(413, "too_large", f"{label} is more than the {chat.ATTACHMENT_CHARS:,} characters one attachment can hold. Attach single files or selected lines instead.")
+            if not parts:
+                raise AppError(409, "unavailable", "There are no changed lines to attach here.")
+            left = [f"{c['path']} ({c['reason'].rstrip('.')})" for c in coverage if c["state"] == "skipped"]
+            text = parts[0].text.rstrip("\n")
+            about = (f"the changes to {path}" if path else "the changes of this version") + (", as changed lines with three lines around each. Each line starts with its number in the new version "
+                                                                                             "(removed lines have none), then + (added), - (removed) or a space (unchanged)") + (f". Not included: {'; '.join(left)}" if left else "")
+        elif kind == "finding":
+            f = self.db.one("""SELECT f.* FROM ai_finding f JOIN ai_run v ON v.id=f.run_id JOIN revision x ON x.id=v.revision_id
+                               WHERE f.id=? AND x.instance=? AND x.project=? AND x.iid=?""", a["finding"], r["instance"], r["project"], r["iid"])
+            if not f:
+                raise AppError(404, "not_found", "That finding does not exist.")
+            where = f"{f['path']}{':' + str(f['line']) if f['line'] else ''}"
+            label, about = f"Finding: {f['title'] or f['body'][:60]}", f"a finding of an earlier AI review of this merge request, about {where}"
+            text = f"{f['severity']} severity{', ' + f['category'] if f['category'] else ''}, about {where}\n\n" + (f"{f['title']}\n\n" if f["title"] else "") + f["body"]
+        else:
+            t = next((t for t in self.discussions(rev_id)["threads"] if t["id"] == a["discussion"]), None)
+            if not t:
+                raise AppError(404, "not_found", "That discussion is not on this merge request.")
+            where = t.get("path") and f"{t['path'].split('/')[-1]}{':' + str(t['line']) if t.get('line') else ''}"
+            label = f"Discussion on {where}" if where else f"Discussion by {t['notes'][0]['author']['name']}"
+            about = "a discussion on the merge request" + (f", about {t['path']}{':' + str(t['line']) if t.get('line') else ''}" if where else "") + (" (resolved)" if t["resolved"] else "")
+            text = "\n\n".join(f"{n['author']['name']} wrote on {n['created_at'][:10]}:\n{n['body']}" for n in t["notes"])
+        if len(text) > chat.ATTACHMENT_CHARS:
+            raise AppError(413, "too_large", f"{label} is {len(text):,} characters, more than the {chat.ATTACHMENT_CHARS:,} one attachment can hold. Select fewer lines instead.")
+        return dict(kind=kind, **keep, label=label, about=about, text=text, chars=len(text))
+
+    def _chat(self, chat_id):
+        c = self.db.one("SELECT * FROM chat WHERE id=? AND instance=?", chat_id, self.instance)
+        if not c:
+            raise AppError(404, "not_found", "That chat no longer exists.")
+        return c
+
+    def chats(self, rev_id):
+        """This merge request's conversations, newest first."""
+        r = self._revision(rev_id)
+        return dict(chats=self.db.all("""SELECT c.id, c.title, c.created_at, c.updated_at, (SELECT COUNT(*) FROM chat_message m WHERE m.chat_id=c.id AND m.role='user') AS questions
+                                         FROM chat c WHERE c.instance=? AND c.project=? AND c.iid=? ORDER BY c.id DESC""", r["instance"], r["project"], r["iid"]))
+
+    def chat(self, chat_id):
+        c, question = self._chat(chat_id), None
+        rows = self.db.all("""SELECT m.id, m.role, m.text, m.attachments, m.revision_id, v.version, v.head_sha, m.status, m.name, m.model, m.time_limit, m.received, m.thinking,
+                                     m.finish, m.error, m.created_at, m.started_at, m.finished_at FROM chat_message m JOIN revision v ON v.id=m.revision_id WHERE m.chat_id=? ORDER BY m.id""", chat_id)
+        for m in rows:
+            m["attachments"] = json.loads(m["attachments"])
+            if m["role"] == "user":
+                question = m
+            else:
+                m["inline"] = self._inline_place(question) if m["text"] and m["status"] != "ANSWERING" else None
+        return dict(id=c["id"], title=c["title"], created_at=c["created_at"], messages=rows)
+
+    def _inline_place(self, question):
+        """Where an answer can become an inline draft: the last line of the question's one selection, if that is a line GitLab takes a comment on."""
+        a = question["attachments"][0] if question and len(question["attachments"]) == 1 else {}
+        if a.get("kind") != "selection" or a.get("commit"):
+            return None
+        try:
+            r = self._revision(question["revision_id"])
+            d = self._diff(r, a["path"])
+            row = d.rows[d.row(a["side"], a["end"])]
+            at = ("new", row.new) if row.new else ("old", row.old)
+            d.position({k: r[k] for k in ("base_sha", "start_sha", "head_sha")}, at, at)
+        except (Unverified, AppError, git.GitError):
+            return None
+        return dict(path=a["path"], side=at[0], line=at[1])
+
+    def ask_chat(self, rev_id, question, attachments, name=None, chat_id=None):
+        """A question, in a new conversation or the given one. Each attachment is read again here, so what is stored is exactly what is sent."""
+        r = self._revision(rev_id)
+        if chat_id is not None:
+            c = self._chat(chat_id)
+            if (c["project"], c["iid"]) != (r["project"], r["iid"]):
+                raise AppError(404, "not_found", "That chat belongs to another merge request.")
+        sent = [self.chat_attachment(rev_id, a) for a in attachments]
+        try:
+            return self.chat(self.answers.ask(rev_id, question, sent, name, chat_id, (r["instance"], r["project"], r["iid"])))
+        except reviewer.Refused as e:
+            raise AppError(e.status, e.code, e.message) from None
+
+    def stop_chat(self, chat_id):
+        self._chat(chat_id)
+        try:
+            self.answers.stop(chat_id)
+        except reviewer.Refused as e:
+            raise AppError(e.status, e.code, e.message) from None
+
+    def delete_chat(self, chat_id):
+        self._chat(chat_id)
+        try:
+            self.answers.stop(chat_id)
+        except reviewer.Refused:
+            pass  # nothing was being answered
+        with self.db.write() as c:
+            c.execute("DELETE FROM chat WHERE id=?", (chat_id,))
+
+    def draft_chat_answer(self, message_id, inline=False):
+        """Turns an answer into a draft on this computer, on the version it was asked on. Like every draft, it reaches GitLab only when the user sends it."""
+        m = self.db.one("SELECT m.* FROM chat_message m JOIN chat c ON c.id=m.chat_id WHERE m.id=? AND c.instance=? AND m.role='assistant'", message_id, self.instance)
+        if not m or not m["text"].strip():
+            raise AppError(404, "not_found", "That answer does not exist, or has no text.")
+        if m["status"] == "ANSWERING":
+            raise AppError(409, "answering", "Wait until the answer is complete.")
+        if not inline:
+            return self.add_draft(m["revision_id"], m["text"])
+        q = self.db.one("SELECT revision_id, attachments FROM chat_message WHERE chat_id=? AND id<? AND role='user' ORDER BY id DESC LIMIT 1", m["chat_id"], message_id)
+        place = self._inline_place(q and {**q, "attachments": json.loads(q["attachments"])})
+        if not place:
+            raise AppError(409, "no_line", "This answer can only become a general draft.")
+        at = (place["side"], place["line"])
+        return self.add_draft(m["revision_id"], m["text"], place["path"], at, at)
 
     def navigation(self):
         return self.navigator.status() if self.navigator else dict(enabled=False, reason="Code navigation is turned off.", languages=[], problems={})

@@ -58,7 +58,7 @@ Settings → AI models (its own tab, next to GitLab). Add a model with a name of
 - A key you ask to remember is saved in `secrets.json` in the data folder (see [Saved tokens and keys](#saved-tokens-and-keys)), otherwise kept in memory until the app stops. It is never written to the database. If you change a model's address, enter its key again.
 - **Time limit**: the longest one request to the model may take, from sending it until the answer ends: 10 minutes unless you choose 1 to 60. A slow model that thinks before it answers may need more. The connection test waits at most 2 minutes.
 - **Turn off thinking**: for models such as Qwen3 that think before they answer. Each request then asks for the answer straight away (`"chat_template_kwargs": {"enable_thinking": false}`), which can be much faster. If the service does not accept it, the error says so; untick it.
-- Whatever a model is later asked to review is sent to its address. Add only services your company allows.
+- Whatever a model is asked, in a review or in the chat, is sent to its address. Add only services your company allows.
 
 ### Review by a model
 In a merge request, open the **AI** tab on the right and press **Review this version**. The model answers with a short summary and a list of findings.
@@ -69,6 +69,16 @@ In a merge request, open the **AI** tab on the right and press **Review this ver
 - A finding shows the file and line. Click it to jump there. **Make a draft** turns it into an ordinary draft on this computer, which you can edit, send or delete. **Dismiss** hides it.
 - Nothing is posted to GitLab by a review. Only a draft you send is.
 - If a line cannot be matched to GitLab's diff, the finding can only become a general draft.
+
+### Chat with the model
+The **Chat** tab on the right lets you ask the model about the code while you review: what a pattern does, whether there is a simpler way, what could break. Select lines in a diff or a file and press **a** (or **Ask AI** above the code), press **Ask about this** on an AI finding or a discussion, or just type. Enter sends, Shift+Enter starts a new line, and the round button stops an answer.
+
+- What is sent: your question, everything shown as a chip above the box, and the conversation so far (earlier questions with their attachments, and the answers). Nothing else. Remove a chip with ✕ before sending; **+** attaches the changes to the open file, the whole open file, or the diff of this version. Sent questions show their attachments; click one to see exactly what was sent.
+- Unlike a review, this can send whole files and anything you attach, not only changed lines (AD-28). It goes to the model you pick under the box, so use only services your company allows.
+- One attachment holds at most 200,000 characters. A conversation too long to send at once is refused as a whole, never shortened: start a new chat.
+- Conversations are kept on this computer per merge request, with the version each question was asked on, and are included in `--backup`. They are never sent to GitLab and hold no token or key. To delete one, choose it in the list at the top of the tab and press **Delete**; it is removed from the database at once.
+- **Make a draft comment** turns an answer into an ordinary local draft (or an inline one, when the question had one selection ending on a line that takes a comment). It is posted only when you send it.
+- The answer is shown as text with formatting; nothing in it is run or opened by itself. While it is written you see whether the model is waiting, thinking or answering, and the time against the model's time limit.
 
 ### Measuring review quality
 `python -m review_workbench.evaluate` scores reviews against cases with known problems. It never contacts a model unless you run `run --live` with a request limit and confirm the address. It reads the model's key from `secrets.json` under `--home` and never prints it. See [AI_REVIEW_EVALUATION.md](AI_REVIEW_EVALUATION.md).

@@ -11,6 +11,7 @@ from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from . import chat
 from .ai import AIError
 from .git import GitError
 from .gitlab import GitLabError
@@ -53,6 +54,25 @@ class Tabs(BaseModel):
 class Template(BaseModel):
     name: str = Field(min_length=1, max_length=60)
     body: str = Field(min_length=1, max_length=5000)
+
+
+class ChatAttachment(BaseModel):
+    """Something attached to a question: selected lines (with their text), a whole file, the changes of a file or of the version, a finding or a discussion."""
+    kind: Literal["selection", "file", "diff", "finding", "discussion"]
+    path: str | None = Field(None, min_length=1, max_length=4096)
+    side: Literal["old", "new"] | None = None
+    start: int | None = Field(None, ge=1, le=10_000_000)
+    end: int | None = Field(None, ge=1, le=10_000_000)
+    commit: str | None = Field(None, pattern=r"^(since:)?[0-9a-f]{40}$")
+    text: str | None = Field(None, max_length=chat.ATTACHMENT_CHARS)
+    finding: int | None = Field(None, ge=1)
+    discussion: str | None = Field(None, pattern=r"^[0-9a-f]{40}$")
+
+
+class Question(BaseModel):
+    question: str = Field(min_length=1, max_length=chat.QUESTION_CHARS, pattern=r"\S")
+    attachments: list[ChatAttachment] = Field(default_factory=list, max_length=chat.MAX_ATTACHMENTS)
+    name: str | None = Field(None, pattern=r"^[A-Za-z0-9][A-Za-z0-9 ._\-]{0,39}$")  # the model; the default one if not given
 
 
 class Preferences(BaseModel):
@@ -222,6 +242,39 @@ def create_app(service: Service, port: int, static: Path | None = None) -> FastA
     @app.post("/api/ai/findings/{finding}/dismiss", status_code=204)
     def dismiss_ai_finding(finding: int):
         s.dismiss_ai_finding(finding)
+
+    # The chat (issue #32, AD-28): asking sends the question, what is attached to it and the conversation so far, and only when the user sends it.
+    @app.post("/api/revisions/{rev}/chat-attachment")
+    def chat_attachment(rev: int, a: ChatAttachment):
+        return s.chat_attachment(rev, a.model_dump())
+
+    @app.get("/api/revisions/{rev}/chats")
+    def chats(rev: int):
+        return s.chats(rev)
+
+    @app.post("/api/revisions/{rev}/chats", status_code=202)
+    def new_chat(rev: int, q: Question):
+        return s.ask_chat(rev, q.question, [a.model_dump() for a in q.attachments], q.name)
+
+    @app.post("/api/revisions/{rev}/chats/{chat_id}/messages", status_code=202)
+    def ask_chat(rev: int, chat_id: int, q: Question):
+        return s.ask_chat(rev, q.question, [a.model_dump() for a in q.attachments], q.name, chat_id)
+
+    @app.get("/api/chats/{chat_id}")
+    def chat_(chat_id: int):
+        return s.chat(chat_id)
+
+    @app.post("/api/chats/{chat_id}/stop", status_code=204)
+    def stop_chat(chat_id: int):
+        s.stop_chat(chat_id)
+
+    @app.delete("/api/chats/{chat_id}", status_code=204)
+    def delete_chat(chat_id: int):
+        s.delete_chat(chat_id)
+
+    @app.post("/api/chat/answers/{message}/draft", status_code=201)
+    def draft_chat_answer(message: int, inline: Annotated[bool, Body(embed=True)] = False):
+        return {"id": s.draft_chat_answer(message, inline)}
 
     @app.get("/api/preferences")
     def preferences():

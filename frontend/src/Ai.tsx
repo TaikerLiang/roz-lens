@@ -1,6 +1,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useState, type FormEvent } from 'react'
 import { api, get, type Revision } from './api'
+import { askAbout } from './Chat'
 import { Markdown } from './Markdown'
 import { Busy, Failure, when } from './ui'
 
@@ -118,7 +119,7 @@ export function AiReview({ rev, jump }: { rev: Revision; jump: (path: string, at
         {f.inline ? <button className="where mono" title={f.path} onClick={() => jump(f.path, { side: 'new', line: f.line! })}>{f.path.split('/').pop()}:{f.line}</button>
           : <p className="where hint"><span className="mono" title={f.path}>{f.path.split('/').pop()}{f.line ? ':' + f.line : ''}</span> {f.shown === 0 ? 'is not a line it was shown' : 'cannot be matched to a line here'}</p>}
         <article className="card finding" aria-label={f.title || 'Finding'}><header><span className={'tag ' + f.severity}>{f.severity}</span>{f.category && <span className="hint">{f.category}</span>} <b>{f.title}</b></header><Markdown text={f.body} />
-          <div className="buttons"><button onClick={() => act(f, 'draft')}>{f.inline ? 'Make a draft' : 'Make a general draft'}</button><button onClick={() => act(f, 'dismiss')}>Dismiss</button></div></article></div>)}
+          <div className="buttons"><button onClick={() => act(f, 'draft')}>{f.inline ? 'Make a draft' : 'Make a general draft'}</button><button onClick={() => act(f, 'dismiss')}>Dismiss</button><button className="quiet" title="Attach this finding to a question in the Chat tab" onClick={() => askAbout(rev, { kind: 'finding', finding: f.id })}>Ask about this</button></div></article></div>)}
       {!!done.length && <><button className="link" aria-expanded={handled} onClick={() => setHandled(!handled)}>{handled ? 'Hide' : 'Show'} {done.length} handled</button>
         {handled && done.map(f => <p key={f.id} className="hint"><span className="mono">{f.path.split('/').pop()}{f.line ? ':' + f.line : ''}</span> {f.title || f.body.slice(0, 80)} — {f.state === 'drafted' ? 'made a draft' : 'dismissed'}</p>)}</>}
     </>}
