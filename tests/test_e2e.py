@@ -875,3 +875,36 @@ def test_chat_with_the_model_about_selected_code(app, visit):
         assert {m for m, _ in app.service.demo.requests} == {"GET"}  # nothing was written to GitLab
     finally:
         fake.close()
+
+
+def test_chat_attachments_are_kept_per_version_and_told_apart_by_what_they_name(app, visit):
+    """Codex review of #34: two discussions with one label are both attached, and an attachment read from one version is never offered with another."""
+    from playwright.sync_api import expect
+    note = dict(author={"id": 99, "name": "You", "username": "you"}, created_at="2025-12-04T10:00:00Z", updated_at="2025-12-04T10:00:00Z", system=False, resolved=False, resolvable=True, position=None)
+    app.service.demo.made += [dict(id=f"{i}" * 40, individual_note=False, notes=[note | dict(id=900 + i, body=body)]) for i, body in ((7, "First general note."), (8, "Second general note."))]
+    with app.client() as c:  # a model is needed to show the composer; nothing is asked
+        c.put("/api/ai/models/Fast", json={"address": "https://model.invalid/v1", "model": "model-a", "key": "k" * 20})
+    page = visit(app)
+    open_mr(page)
+    panel = page.get_by_role("complementary", name="Review")
+    for body in ("First general note.", "Second general note."):
+        page.get_by_role("tab", name="Discussions (5 open)").click()
+        panel.locator("article", has_text=body).get_by_role("button", name="Ask about this").click()
+        page.get_by_role("tab", name="Chat", selected=True).wait_for()
+    chips = page.get_by_role("list", name="Attached").get_by_role("listitem")
+    expect(chips).to_have_text(["Discussion by You✕", "Discussion by You✕"])  # one label, two discussions: both are kept
+    open_file(page, "PaymentService.java")
+    select(page, "new", "private final RetryPolicy retry", "private final Sleeper sleeper")
+    page.get_by_role("button", name="Ask AI").click()
+    page.get_by_role("button", name="Ask AI").click()  # the same lines again replace the chip
+    expect(chips).to_have_count(3)
+    app.service.demo.v2 = True
+    page.get_by_role("button", name="Refresh").click()
+    page.get_by_role("button", name="Open version 2").click()
+    page.get_by_text("0 of 14 viewed").wait_for()
+    page.get_by_role("tab", name="Chat").click()
+    page.get_by_text("What would you like to know?").wait_for()
+    expect(chips).to_have_count(0)  # read from version 1, so not offered with version 2
+    page.get_by_label("Version", exact=True).select_option(label="Version 1 (8f95875f)")
+    page.get_by_role("tab", name="Chat").click()
+    expect(chips).to_have_count(3)  # still there when version 1 is open again

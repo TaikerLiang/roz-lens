@@ -13,16 +13,18 @@ interface Conversation { id: number; title: string; created_at: string; messages
 interface Model { name: string; address: string; model: string; key: boolean; default: boolean }
 const SUGGESTIONS = ['Explain this pattern', 'Is there a simpler way?', 'What could break here?', 'How should this be tested?']
 
-/** What is being written for this merge request and not sent yet, kept while the page is open, so that switching tabs loses nothing. chat: undefined shows the latest conversation, null a new one. */
+/** What is being written for this version of the merge request and not sent yet, kept while the page is open, so that switching tabs loses nothing. Per version, so an attachment is never sent with a version it was not read from. chat: undefined shows the latest conversation, null a new one. */
 interface Unsent { text: string; attachments: Attachment[]; chat?: number | null; error: unknown }
 const unsent = new Map<string, Unsent>()
-const unsentFor = (rev: Revision) => { const k = `${rev.project}!${rev.mr.iid}`; let u = unsent.get(k); if (!u) unsent.set(k, u = { text: '', attachments: [], error: null }); return u }
+/** Two attachments are the same when they name the same thing; labels can repeat, such as two files of one name. */
+const same = (a: Ref, b: Ref) => (['kind', 'path', 'side', 'start', 'end', 'commit', 'finding', 'discussion'] as const).every(k => (a[k] ?? null) === (b[k] ?? null))
+const unsentFor = (rev: Revision) => { const k = `${rev.project}!${rev.mr.iid}!${rev.id}`; let u = unsent.get(k); if (!u) unsent.set(k, u = { text: '', attachments: [], error: null }); return u }
 
 /** Attaches something to the next question and opens the Chat tab. The server reads it now, so the chip names what will be sent and a problem shows at once. */
 export async function askAbout(rev: Revision, ref: Ref) {
   const u = unsentFor(rev)
   dispatchEvent(new Event('rw-open-chat'))
-  try { const a = await api<Attachment>('POST', `/revisions/${rev.id}/chat-attachment`, ref); u.attachments = [...u.attachments.filter(x => x.label !== a.label), a]; u.error = null } catch (e) { u.error = e }
+  try { const a = await api<Attachment>('POST', `/revisions/${rev.id}/chat-attachment`, ref); u.attachments = [...u.attachments.filter(x => !same(x, a)), a]; u.error = null } catch (e) { u.error = e }
   dispatchEvent(new Event('rw-chat'))
 }
 
@@ -135,7 +137,7 @@ export function Chat({ rev, tab, showDrafts }: { rev: Revision; tab?: Tab; showD
     <div className="composer">
       {!!u.error && <Failure error={u.error} retry={() => set({ error: null })} />}
       {!model ? <p className="hint">Add a model and its key in <a href="#/settings/ai">Settings</a> first.</p> : <>
-        {!!u.attachments.length && <ul className="chips" aria-label="Attached">{u.attachments.map(a => <li key={a.label} className="chip" title={`${a.chars.toLocaleString()} characters`}><span>{a.label}</span><button aria-label={`Remove ${a.label}`} onClick={() => set({ attachments: u.attachments.filter(x => x !== a) })}>✕</button></li>)}</ul>}
+        {!!u.attachments.length && <ul className="chips" aria-label="Attached">{u.attachments.map((a, i) => <li key={i} className="chip" title={`${a.about}, ${a.chars.toLocaleString()} characters`}><span>{a.label}</span><button aria-label={`Remove ${a.label}`} onClick={() => set({ attachments: u.attachments.filter(x => x !== a) })}>✕</button></li>)}</ul>}
         <div className="pill">
           <textarea ref={box} aria-label="Ask about this merge request" placeholder={messages.length ? 'Ask a follow-up question' : 'Ask about this merge request'} rows={1} value={u.text} onChange={e => set({ text: e.target.value })} onKeyDown={keys} />
           <div className="pill-row"><Attach rev={rev} tab={tab} />
