@@ -50,6 +50,8 @@ export interface DiffView {
   setTop(row: number): void
   /** The selected lines of the focused side. */
   selection(): { start: Anchor; end: Anchor } | null
+  /** The same lines with their rows and text, for asking about them. */
+  selectedLines(): { rows: Row[]; text: string[] } | null
   focus(): void
   dispose(): void
 }
@@ -239,6 +241,11 @@ export function createDiffView(host: HTMLElement, opt: DiffOptions): DiffView {
       const last = s.endLineNumber > s.startLineNumber && s.endColumn === 1 ? s.endLineNumber - 1 : s.endLineNumber
       const a = p.shown[s.startLineNumber - 1], b = p.shown[last - 1]
       return a && b ? { start: anchorOf(a), end: anchorOf(b) } : null
+    },
+    selectedLines() {
+      const p = panes.find(p => p.ed.hasTextFocus()), s = p?.ed.getSelection(), model = p?.ed.getModel(); if (!p || !s || !model) return null
+      const last = s.endLineNumber > s.startLineNumber && s.endColumn === 1 ? s.endLineNumber - 1 : s.endLineNumber, rows = p.shown.slice(s.startLineNumber - 1, last)
+      return rows.length ? { rows, text: rows.map((_, i) => model.getLineContent(s.startLineNumber + i)) } : null
     },
   }
 }

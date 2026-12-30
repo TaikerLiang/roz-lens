@@ -60,6 +60,15 @@ MIGRATIONS = [
     ["ALTER TABLE ai_model ADD COLUMN time_limit INTEGER NOT NULL DEFAULT 10",
      "ALTER TABLE ai_model ADD COLUMN thinking_off INTEGER NOT NULL DEFAULT 0",
      "ALTER TABLE ai_task ADD COLUMN thinking INTEGER NOT NULL DEFAULT 0"],
+    # Conversations with a model about one merge request (issue #32, AD-28): each question with exactly what was attached to it and the version it
+    # was asked on, and each answer with how it ended. The database allows one answer being written per conversation. Never sent to GitLab.
+    ["CREATE TABLE chat(id INTEGER PRIMARY KEY AUTOINCREMENT, instance TEXT NOT NULL, project TEXT NOT NULL, iid INTEGER NOT NULL, title TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)",
+     "CREATE INDEX chat_of_mr ON chat(instance, project, iid)",
+     """CREATE TABLE chat_message(id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id INTEGER NOT NULL REFERENCES chat(id) ON DELETE CASCADE, revision_id INTEGER NOT NULL REFERENCES revision(id),
+        role TEXT NOT NULL, text TEXT NOT NULL, attachments TEXT NOT NULL DEFAULT '[]', status TEXT NOT NULL, name TEXT, model TEXT, time_limit REAL, thinking_off INTEGER,
+        received INTEGER NOT NULL DEFAULT 0, thinking INTEGER NOT NULL DEFAULT 0, model_reported TEXT, input_tokens INTEGER, output_tokens INTEGER, finish TEXT, ms INTEGER, error TEXT,
+        created_at TEXT NOT NULL, started_at TEXT, finished_at TEXT)""",
+     "CREATE UNIQUE INDEX chat_one_answer ON chat_message(chat_id) WHERE status='ANSWERING'"],
 ]
 
 

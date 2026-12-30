@@ -773,3 +773,201 @@ def test_ai_review_in_the_side_panel(app, visit):
         assert page.locator(".finding").count() == 1
     finally:
         fake.close()
+
+
+def test_chat_with_the_model_about_selected_code(app, visit):
+    """Issue #32: select code, ask, see what is attached and remove or add it, stream an answer, make a draft of it, and keep the conversation."""
+    import re
+
+    from playwright.sync_api import expect
+    from test_ai import KEY, Fake
+    fake = Fake()
+    try:
+        with app.client() as c:
+            c.put("/api/ai/models/Fast", json={"address": fake.address, "model": "model-a", "key": KEY})
+        page = visit(app, permissions=["clipboard-read", "clipboard-write"])
+        open_mr(page)
+        open_file(page, "PaymentService.java")
+        page.get_by_role("tab", name="Chat").click()
+        page.get_by_text("What would you like to know?").wait_for()
+        page.get_by_role("button", name="What could break here?").click()  # a suggestion fills the composer, and sends nothing
+        box = page.get_by_label("Ask about this merge request")
+        expect(box).to_have_value("What could break here?")
+        page.get_by_role("tab", name="Discussions (3 open)").click()
+        select(page, "new", "private final RetryPolicy retry", "private final Sleeper sleeper")
+        page.keyboard.press("a")  # asks about the selected lines: the Chat tab opens with them attached
+        chips = page.get_by_role("list", name="Attached")
+        chips.get_by_text("PaymentService.java:18–19").wait_for()
+        expect(box).to_have_value("What could break here?")  # what was written is kept
+        page.get_by_role("button", name="Remove PaymentService.java:18–19").click()
+        expect(chips).to_have_count(0)
+        select(page, "new", "private final RetryPolicy retry", "private final Sleeper sleeper")
+        page.get_by_role("button", name="Ask AI").click()
+        chips.get_by_text("PaymentService.java:18–19").wait_for()
+        page.get_by_role("button", name="Attach").click()
+        page.get_by_role("menuitem", name="Changes to PaymentService.java").click()
+        chips.get_by_text("Changes to PaymentService.java").wait_for()
+        page.get_by_role("button", name="Remove Changes to PaymentService.java").click()
+        assert fake.requests == []  # attaching asks nothing
+        fake.mode, fake.thoughts = "thinking", ["Two new fields."]
+        fake.pieces = ["Both fields ", "can be null:\n\n```java\nObjects.requireNonNull(retry);\n```\n"]
+        box.press("Enter")
+        status = page.get_by_role("status").filter(has_text="thinking")
+        status.get_by_text(re.compile(r"^thinking… 15 characters · \d s of 10 min · Fast$")).wait_for()
+        assert page.get_by_role("button", name="Stop").count() == 1
+        fake.mind.set()
+        fake.go.set()
+        answer = page.get_by_role("article", name="Answer")
+        answer.locator(".code-head", has_text="java").wait_for()
+        assert answer.locator("strong, code").first.count() and answer.locator("script, img, iframe").count() == 0
+        answer.get_by_role("button", name="Copy the java code").click()
+        answer.locator(".code-head button", has_text="Copied").wait_for()
+        assert page.evaluate("navigator.clipboard.readText()") == "Objects.requireNonNull(retry);\n"
+        assert page.get_by_role("button", name="Send", exact=True).count() == 1
+        system, user = fake.requests[0][2]["messages"]  # exactly what was shown
+        assert user["content"] == "Attachment 1: src/main/java/com/acme/checkout/payment/PaymentService.java, lines 18–19 of the new version\n```\n    private final RetryPolicy retry;\n    private final Sleeper sleeper;\n```\n\nWhat could break here?"
+        page.locator(".ask summary", has_text="PaymentService.java:18–19").click()  # the history shows what was sent
+        page.locator(".ask pre", has_text="private final Sleeper sleeper;").wait_for()
+        assert page.get_by_role("tab", name="My drafts (0)").count() == 1
+        answer.get_by_role("button", name="Draft on PaymentService.java:19").click()
+        page.get_by_role("tab", name="My drafts (1)", selected=True).wait_for()
+        page.locator(".inset .draft", has_text="Both fields can be null").wait_for()  # beside the code, like a draft written by hand
+        assert [(d["end_line"], d["body"]) for d in app.service.drafts(1)] == [(19, "".join(fake.pieces))]
+
+        # the conversation is kept; another can be started, switched to and deleted
+        page.reload()
+        page.get_by_role("tab", name="Chat").click()
+        page.get_by_role("article", name="Answer").locator(".code-head").wait_for()
+        page.get_by_role("button", name="New chat").click()
+        fake.mode, fake.thoughts, fake.pieces = "ok", [], ["It retries."]
+        box.fill("Explain this pattern")
+        page.get_by_role("button", name="Send", exact=True).click()
+        page.get_by_role("article", name="Answer").get_by_text("It retries.").wait_for()
+        conversation = page.get_by_label("Conversation")
+        assert conversation.locator("option").all_inner_texts() == ["Explain this pattern", "What could break here?"]
+        conversation.select_option(label="What could break here?")
+        page.get_by_role("article", name="Answer").get_by_text("Both fields can be null:").wait_for()
+        page.on("dialog", lambda d: d.accept())
+        page.get_by_role("button", name="Delete this chat").click()
+        page.get_by_role("article", name="Answer").get_by_text("It retries.").wait_for()
+        expect(conversation.locator("option")).to_have_count(1)
+        page.get_by_role("tab", name="Discussions (3 open)").click()  # a discussion can be asked about too
+        page.get_by_role("complementary", name="Review").get_by_role("button", name="Ask about this").first.click()
+        page.get_by_role("tab", name="Chat", selected=True).wait_for()
+        page.get_by_role("button", name="Remove Discussion by Mina Okafor").click()
+
+        # dark and light, and a narrow panel
+        bubble = page.locator(".bubble").first
+        light = bubble.evaluate("e => getComputedStyle(e).backgroundColor")
+        page.emulate_media(color_scheme="dark")
+        page.wait_for_function("([e, c]) => getComputedStyle(e).backgroundColor !== c", arg=[bubble.element_handle(), light])
+        divider = page.get_by_role("separator", name="Resize review panel").bounding_box()
+        page.mouse.move(divider["x"] + 2, divider["y"] + 300)
+        page.mouse.down()
+        page.mouse.move(divider["x"] + 1000, divider["y"] + 300, steps=5)
+        page.mouse.up()
+        page.wait_for_timeout(300)
+        panel, pill, send = (page.locator(x).bounding_box() for x in ("aside.side[aria-label=Review]", ".pill", ".pill .send"))
+        assert panel["width"] < 250 and pill["x"] >= panel["x"] and send["x"] + send["width"] <= panel["x"] + panel["width"]
+        box.fill("Short?")
+        page.get_by_role("button", name="Send", exact=True).click()
+        page.get_by_role("article", name="Answer").last.get_by_text("It retries.").wait_for()
+        assert {m for m, _ in app.service.demo.requests} == {"GET"}  # nothing was written to GitLab
+    finally:
+        fake.close()
+
+
+def test_chat_attachments_are_kept_per_version_and_told_apart_by_what_they_name(app, visit):
+    """Codex review of #34: two discussions with one label are both attached, and an attachment read from one version is never offered with another."""
+    from playwright.sync_api import expect
+    note = dict(author={"id": 99, "name": "You", "username": "you"}, created_at="2025-12-04T10:00:00Z", updated_at="2025-12-04T10:00:00Z", system=False, resolved=False, resolvable=True, position=None)
+    app.service.demo.made += [dict(id=f"{i}" * 40, individual_note=False, notes=[note | dict(id=900 + i, body=body)]) for i, body in ((7, "First general note."), (8, "Second general note."))]
+    with app.client() as c:  # a model is needed to show the composer; nothing is asked
+        c.put("/api/ai/models/Fast", json={"address": "https://model.invalid/v1", "model": "model-a", "key": "k" * 20})
+    page = visit(app)
+    open_mr(page)
+    panel = page.get_by_role("complementary", name="Review")
+    for body in ("First general note.", "Second general note."):
+        page.get_by_role("tab", name="Discussions (5 open)").click()
+        panel.locator("article", has_text=body).get_by_role("button", name="Ask about this").click()
+        page.get_by_role("tab", name="Chat", selected=True).wait_for()
+    chips = page.get_by_role("list", name="Attached").get_by_role("listitem")
+    expect(chips).to_have_text(["Discussion by You✕", "Discussion by You✕"])  # one label, two discussions: both are kept
+    open_file(page, "PaymentService.java")
+    select(page, "new", "private final RetryPolicy retry", "private final Sleeper sleeper")
+    page.get_by_role("button", name="Ask AI").click()
+    page.get_by_role("button", name="Ask AI").click()  # the same lines again replace the chip
+    expect(chips).to_have_count(3)
+    app.service.demo.v2 = True
+    page.get_by_role("button", name="Refresh").click()
+    page.get_by_role("button", name="Open version 2").click()
+    page.get_by_text("0 of 14 viewed").wait_for()
+    page.get_by_role("tab", name="Chat").click()
+    page.get_by_text("What would you like to know?").wait_for()
+    expect(chips).to_have_count(0)  # read from version 1, so not offered with version 2
+    page.get_by_label("Version", exact=True).select_option(label="Version 1 (8f95875f)")
+    page.get_by_role("tab", name="Chat").click()
+    expect(chips).to_have_count(3)  # still there when version 1 is open again
+
+
+def test_a_chat_selection_ends_where_it_was_selected_and_a_question_too_large_to_send_is_refused(app, visit):
+    """Codex review of #34: a unified selection ending on a removed line is numbered on the old side; selected lines over the 1 MB request limit are refused before sending."""
+    from playwright.sync_api import expect
+    with app.client() as c:  # a model is needed to show the composer; nothing is asked
+        c.put("/api/ai/models/Fast", json={"address": "https://model.invalid/v1", "model": "model-a", "key": "k" * 20})
+    page = visit(app)
+    open_mr(page)
+    open_file(page, "PaymentService.java")
+    page.get_by_role("radio", name="Unified").click()
+    page.locator(".pane[data-side=unified]").wait_for()
+    page.wait_for_timeout(300)
+    select(page, "unified", "private final RetryPolicy retry", "Clock clock) {")
+    page.get_by_role("button", name="Ask AI").click()
+    chips = page.get_by_role("list", name="Attached")
+    chips.get_by_text("PaymentService.java:18–19 (old version)").wait_for()  # it ends on the removed line 19
+    page.locator(".chip", has_text="(old version)").hover()
+    assert page.locator(".chip", has_text="(old version)").get_attribute("title").startswith("src/main/java/com/acme/checkout/payment/PaymentService.java, lines 18–19 of the old version")
+    big = {"kind": "selection", "path": "big.txt", "side": "new", "start": 1, "end": 2, "commit": None, "text": "x" * 1_100_000, "label": "big.txt:1–2", "about": "big.txt", "chars": 1_100_000, "sha": "0" * 64}
+    page.route("**/chat-attachment", lambda route: route.fulfill(json=big))  # selected lines larger than any the demo has
+    page.get_by_role("button", name="Ask AI").click()
+    chips.get_by_text("big.txt:1–2").wait_for()
+    sent = []
+    page.on("request", lambda r: sent.append(r.url) if "/chats" in r.url and r.method == "POST" else None)
+    box = page.get_by_label("Ask about this merge request")
+    box.fill("Why?")
+    box.press("Enter")
+    expect(page.get_by_role("complementary", name="Review").get_by_role("alert")).to_contain_text("The selected lines attached are too large to send together: 1.0 MB, and at most 1 MB can be sent in one question.")
+    assert sent == [] and app.service.db.all("SELECT * FROM chat") == []
+    expect(box).to_have_value("Why?")  # nothing written is lost
+
+
+def test_what_is_written_while_a_question_is_being_sent_is_kept(app, visit):
+    """Codex review of #34: only the question that was sent and its attachments leave the composer when the server takes it."""
+    import threading
+
+    from playwright.sync_api import expect
+    from test_ai import KEY, Fake
+    fake, taken, ask = Fake(), threading.Event(), app.service.ask_chat
+    app.service.ask_chat = lambda *a, **k: (taken.wait(10), ask(*a, **k))[1]  # the server takes its time to accept the question
+    try:
+        with app.client() as c:
+            c.put("/api/ai/models/Fast", json={"address": fake.address, "model": "model-a", "key": KEY})
+        page = visit(app)
+        open_mr(page)
+        open_file(page, "PaymentService.java")
+        page.get_by_role("tab", name="Chat").click()
+        box = page.get_by_label("Ask about this merge request")
+        box.fill("First question")
+        box.press("Enter")
+        box.fill("Second question")  # while the first is being sent
+        select(page, "new", "private final RetryPolicy retry", "private final Sleeper sleeper")
+        page.get_by_role("button", name="Ask AI").click()
+        page.get_by_role("list", name="Attached").get_by_text("PaymentService.java:18–19").wait_for()
+        taken.set()
+        page.get_by_role("article", name="Answer").get_by_text("Hello there").wait_for()
+        expect(box).to_have_value("Second question")
+        expect(page.get_by_role("list", name="Attached").get_by_role("listitem")).to_have_text(["PaymentService.java:18–19✕"])
+        assert fake.requests[0][2]["messages"][1]["content"] == "First question"
+    finally:
+        app.service.ask_chat = ask
+        fake.close()

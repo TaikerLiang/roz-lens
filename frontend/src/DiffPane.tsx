@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNod
 import { createPortal } from 'react-dom'
 import { get, languageFor, query, type CodeSymbol, type Commit, type Diff, type Navigation, type Place, type Places, type Layout, type Preferences, type Revision, type Row, type Side, type Tab } from './api'
 import { createDiffView, languageOf, setTheme, type Anchor, type DiffOptions, type DiffView } from './diffAdapter'
+import { askAbout, selected } from './Chat'
 import { Composer, DraftCard, retarget, ThreadCard, useDrafts, useThreads, write, type At, type Target, type Writing } from './Review'
 import { Busy, Divider, Failure, partial, short, when } from './ui'
 
@@ -61,6 +62,16 @@ function useView({ tab, prefs, jump, jumped, onTop }: Common, options: DiffOptio
   return { host, view, made, broken }
 }
 
+/** Ask AI about the selected lines: the button keeps the focus in the code, so that the editor still knows what is selected; `a` does the same. */
+function useAsk(rev: Revision, tab: Tab, view: { current: DiffView | null }) {
+  const [unselected, setUnselected] = useState(false)
+  const ask = () => { const s = view.current?.selectedLines(); setUnselected(!s); if (s) askAbout(rev, selected(tab.path, tab.commit, s)) }
+  useEffect(() => { addEventListener('rw-ask', ask); return () => removeEventListener('rw-ask', ask) })
+  const button = <button title="Ask AI about the selected lines (a)" onMouseDown={e => e.preventDefault()} onClick={ask}>Ask AI</button>
+  const notice = unselected && <p className="notice" role="alert">Select lines in the code first, then press Ask AI. <button onClick={() => setUnselected(false)}>Dismiss</button></p>
+  return { button, notice }
+}
+
 export function DiffPane(p: Common & { save: (p: Partial<Preferences>) => void; openFile: (path: string) => void; openFull: () => void; viewed: boolean; setViewed: (v: boolean) => void; writeGeneral: () => void }) {
   const { rev, tab, prefs, save } = p, [loose, setLoose] = useState(false)
   const diff = useQuery({ queryKey: ['diff', rev.id, tab.path, tab.commit, loose], queryFn: () => get<Diff>(`/revisions/${rev.id}/diff` + query({ path: tab.path, commit: tab.commit, ignore_whitespace: loose })) })
@@ -108,17 +119,19 @@ export function DiffPane(p: Common & { save: (p: Partial<Preferences>) => void; 
     addEventListener('rw-draft', draft); return () => removeEventListener('rw-draft', draft)
   })
   const hidden = prefs.layout === 'file' && f?.status !== 'deleted' ? insets.filter(i => i.side === 'old').length : 0
+  const asking = useAsk(rev, tab, view)
 
   return <section className="pane-frame" aria-label={`Changes in ${tab.path}`}>
     <div className="toolbar"><span className="path mono" title={tab.path}>{f?.status === 'renamed' && <span className="hint">{f.old_path} → </span>}<bdi>{tab.path}</bdi></span>{tab.commit && <span className="tag">{partial(tab.commit)}</span>}<span className="grow" />
       {!tab.commit && <label className="check"><input type="checkbox" checked={p.viewed} onChange={e => p.setViewed(e.target.checked)} /> Viewed</label>}
       <label className="check"><input type="checkbox" checked={loose} onChange={e => setLoose(e.target.checked)} /> Ignore whitespace</label>
       <div className="segmented" role="radiogroup" aria-label="Layout">{LAYOUTS.map(([k, name]) => <button key={k} role="radio" aria-checked={prefs.layout === k} onClick={() => save({ layout: k })}>{name}</button>)}</div>
-      {f && !tab.commit && f.status !== 'deleted' && <button onClick={() => p.openFile(tab.path)}>Open file</button>}</div>
+      {options && asking.button}{f && !tab.commit && f.status !== 'deleted' && <button onClick={() => p.openFile(tab.path)}>Open file</button>}</div>
     {diff.error && <Failure error={diff.error} retry={() => diff.refetch()} />}
     {diff.isPending && <Busy>Loading the diff…</Busy>}
     {(d?.unavailable ?? broken) && <p className="notice">{d?.unavailable ?? broken}</p>}
     {d?.no_inline && <p className="notice">{d.no_inline}{!tab.commit && <> Comments on lines are off for this file.</>} <button onClick={p.writeGeneral}>Write a general draft</button></p>}
+    {asking.notice}
     {refused && !d?.no_inline && <p className="notice" role="alert">{refused} <button onClick={p.writeGeneral}>Write a general draft</button> <button onClick={() => setRefused(null)}>Dismiss</button></p>}
     {!!elsewhere && <p className="notice">{elsewhere} {elsewhere === 1 ? 'comment is' : 'comments are'} on lines that this view shows differently. <button onClick={p.openFull}>Show all changes to this file</button></p>}
     {!!hidden && <p className="notice">{hidden} {hidden === 1 ? 'comment is' : 'comments are'} on removed lines, which this layout does not show.</p>}
@@ -143,16 +156,17 @@ export function FilePane(p: Common & { openCommit: (sha: string) => void }) {
     const width = String(b.lines.length).length
     return b.lines.map((sha, i) => ((sha === b.lines[i - 1] ? '' : `${short(sha)} ${b.commits[sha]?.author.slice(0, 14) ?? ''}`).padEnd(24) + String(i + 1).padStart(width)).replace(/ /g, '\u00a0'))
   }, [blame, blamed.data])
-  const { host, broken } = useView(p, text !== undefined ? { oldText: text, newText: text, rows: rows.current!.rows, language: languageOf(tab.path), layout: 'file', fontSize: prefs.font_size, label: tab.path, gutter, nav } : null)
+  const { host, view, broken } = useView(p, text !== undefined ? { oldText: text, newText: text, rows: rows.current!.rows, language: languageOf(tab.path), layout: 'file', fontSize: prefs.font_size, label: tab.path, gutter, nav } : null)
+  const asking = useAsk(rev, tab, view)
   return <section className="pane-frame" aria-label={tab.path}>
     <div className="toolbar"><span className="path mono"><bdi>{tab.path}</bdi></span><span className="hint">Whole file at this version</span><span className="grow" />
-      {language && <button aria-pressed={outline} onClick={() => setOutline(!outline)}>Outline</button>}<button aria-pressed={blame} onClick={() => setBlame(!blame)}>Blame</button><button aria-pressed={history} onClick={() => setHistory(!history)}>History</button></div>
+      {text !== undefined && asking.button}{language && <button aria-pressed={outline} onClick={() => setOutline(!outline)}>Outline</button>}<button aria-pressed={blame} onClick={() => setBlame(!blame)}>Blame</button><button aria-pressed={history} onClick={() => setHistory(!history)}>History</button></div>
     {blame && blamed.error && <Failure error={blamed.error} />}{blame && blamed.isLoading && <Busy>Loading blame…</Busy>}
     {history && <div className="history">{log.error && <Failure error={log.error} />}{log.isLoading && <Busy>Loading history…</Busy>}
       {log.data && <><ul className="cards">{log.data.commits.map(c => <li key={c.sha}><button onClick={() => p.openCommit(c.sha)}><b>{c.title}</b><span className="hint"><span className="mono">{short(c.sha)}</span> {c.author}, {when(c.date)}</span></button></li>)}</ul>{!log.data.complete && <p className="hint">Only the latest 200 commits are listed.</p>}</>}</div>}
     {outline && <div className="history" role="region" aria-label="Outline">{symbols.error && <Failure error={symbols.error} />}{symbols.isLoading && <Busy>Asking the {language} language server. The first question takes longer.</Busy>}
       {symbols.data && (symbols.data.length ? <ul className="cards outline">{symbols.data.map((s, i) => <li key={i}><button style={{ paddingLeft: 8 + 16 * (s.depth ?? 0) }} onClick={() => p.goto({ path: tab.path, line: s.line })}><span><b className="mono">{s.name}</b> <span className="hint">{s.kind}, line {s.line}</span></span></button></li>)}</ul> : <p className="hint">Nothing to list.</p>)}</div>}
-    {panel}
+    {asking.notice}{panel}
     {file.error && <Failure error={file.error} retry={() => file.refetch()} />}{file.isPending && <Busy>Loading the file…</Busy>}{(file.data?.unavailable ?? broken) && <p className="notice">{file.data?.unavailable ?? broken}</p>}
     <div ref={host} className="editor" />
   </section>

@@ -410,12 +410,21 @@ def test_no_ai_or_remote_assets_and_language_servers_only_in_the_sandbox(app, ap
     assert py["evaluate.py"].count("ai.Gateway(") == 1 and "def _model(" in py["evaluate.py"] and "evaluate" not in py["api.py"] + py["service.py"] + py["__main__.py"]
     assert [n for n, t in py.items() if ".ask_model(" in t] == ["service.py"] and py["service.py"].count(".ask_model(") == 1 and "Reply with the single word: ready" in py["service.py"]
     # What a review sends comes from review.py only, through one call in the reviewer; the reviewer gets a model only from the service.
-    assert sorted(n for n, t in py.items() if re.search(r"\.(stream|complete)\(", t) and n != "ai.py") == ["evaluate.py", "reviewer.py", "service.py"] and py["reviewer.py"].count("gateway.stream(review.messages(") == 1
+    # The chat (issue #32, AD-28) is the one other caller: one call in chat.py, sending what chat.messages() puts together from what the user typed and
+    # attached; it also gets its model only from the service, and neither reads GitLab nor makes drafts itself.
+    assert sorted(n for n, t in py.items() if re.search(r"\.(stream|complete)\(", t) and n != "ai.py") == ["chat.py", "evaluate.py", "reviewer.py", "service.py"] and py["reviewer.py"].count("gateway.stream(review.messages(") == 1
+    assert re.findall(r"\w+\.stream\(\w+", py["chat.py"]) == ["gateway.stream(sent"] and py["chat.py"].count("sent = messages(") == 1 and ".complete(" not in py["chat.py"]
     assert py["service.py"].count(".complete(") == 1 and not re.search(r"gitlab|WriteClient|send_draft|add_draft|subprocess", py["reviewer.py"])
+    assert not re.search(r"gitlab|WriteClient|send_draft|add_draft|subprocess|\bgit\b|\bopen\(", py["chat.py"])
     assert not re.search(r"\bgit\b|gitlab|subprocess|\bopen\(", py["ai.py"].split('"""', 2)[2])  # the gateway reads no code and no GitLab data by itself
     routes = {(m, r.path) for r in app.app.routes if hasattr(r, "methods") for m in r.methods if "/ai" in r.path}
     assert routes == {("GET", "/api/ai/models"), ("PUT", "/api/ai/models/{name}"), ("DELETE", "/api/ai/models/{name}"), ("POST", "/api/ai/models/{name}/test"), ("PUT", "/api/ai/default"),
                       ("GET", "/api/revisions/{rev}/ai/runs"), ("POST", "/api/revisions/{rev}/ai/runs"), ("GET", "/api/ai/runs/{run}"), ("POST", "/api/ai/runs/{run}/cancel"), ("POST", "/api/ai/findings/{finding}/draft"), ("POST", "/api/ai/findings/{finding}/dismiss")}
+    # The chat (AD-28): the two routes that ask a question are the only other ones that reach a model; the others read, stop, delete or make a local draft.
+    chats = {(m, r.path) for r in app.app.routes if hasattr(r, "methods") for m in r.methods if "chat" in r.path}
+    assert chats == {("POST", "/api/revisions/{rev}/chats"), ("POST", "/api/revisions/{rev}/chats/{chat_id}/messages"), ("POST", "/api/revisions/{rev}/chat-attachment"), ("GET", "/api/revisions/{rev}/chats"),
+                     ("GET", "/api/chats/{chat_id}"), ("POST", "/api/chats/{chat_id}/stop"), ("DELETE", "/api/chats/{chat_id}"), ("POST", "/api/chat/answers/{message}/draft")}
+    assert py["api.py"].count("s.ask_chat(") == 2 and py["service.py"].count("self.answers.ask(") == 1
     for path, text in code.items():
         urls = {u for u in re.findall(r"https?://[^\s'\"`)<>]+", text) if not re.match(r"http://127\.0\.0\.1|https://(host|gitlab\.example\.com|\w+\.demo\.example|tracker\.example)|http://tracker\.example", u)}
         assert not urls, (path, urls)  # no registry, CDN or other address
