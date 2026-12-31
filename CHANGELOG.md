@@ -2,7 +2,9 @@
 
 Notable changes to Roz Lens (called Review Workbench in 0.1.0), newest first. Numbers such as #11 are pull requests or issues; AD-n are entries in [DECISIONS.md](DECISIONS.md).
 
-## Unreleased
+## 0.4.0 (2026-12-31)
+
+Changes up to and including #39.
 
 ### Added
 - Reviews of different merge requests run at the same time (issue #38, AD-30). Each model has a new setting, **Reviews at once** (1 to 8, 2 unless you change it, in Settings → AI models): that many reviews using the model run at once and the others wait in the order they were asked for. Reviews that use different models do not wait for each other. The parts of one review are still sent one after another. Too many at once may slow the model service down or make it refuse requests. The evaluation command is unchanged: it still sends one request at a time.
