@@ -19,6 +19,9 @@ class Fake:
         fake, self.requests, self.mode, self.pieces, self.modes, self.answers = self, [], "ok", ["Hel", "lo ", "there"], [], []
         self.thoughts = []  # reasoning a thinking model sends before its answer, as reasoning_content and reasoning in turn
         self.calls = []  # per request that offers tools, the functions to ask for instead of answering: [(name, arguments), ...], a text first for some words before them
+        # Requests at the same time: `who` tells them apart (by model unless a test says otherwise), `live` are those being answered now, `peak` the most at once
+        # per `who` and `most` over all. In mode "held" a request is answered only when the test lets it go: `held` has its (who, gate).
+        self.who, self.live, self.peak, self.most, self.held, self.counting = lambda body: body.get("model"), [], {}, 0, [], threading.Lock()
 
         class Handler(BaseHTTPRequestHandler):
             def log_message(self, *a):
@@ -35,7 +38,22 @@ class Fake:
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 fake.requests.append((self.path, self.headers.get("Authorization"), body))
+                who = fake.who(body)
+                with fake.counting:
+                    fake.live.append(who)
+                    fake.peak[who], fake.most = max(fake.peak.get(who, 0), fake.live.count(who)), max(fake.most, len(fake.live))
+                try:
+                    self.answer(body, who)
+                finally:
+                    with fake.counting:
+                        fake.live.remove(who)
+
+            def answer(self, body, who):
                 mode = fake.modes.pop(0) if fake.modes else fake.mode
+                if mode == "held":
+                    gate = threading.Event()
+                    fake.held.append((who, gate))
+                    gate.wait(60)
                 if mode == "no_tools" and "tools" in body:  # what vLLM says when it was started without tool calling
                     return self.send(400, {"object": "error", "message": '"auto" tool choice requires --enable-auto-tool-choice and --tool-call-parser to be set', "type": "BadRequestError", "code": 400})
                 calls = fake.calls.pop(0) if fake.calls and "tools" in body else None
@@ -122,9 +140,18 @@ class Fake:
         self.address = f"http://127.0.0.1:{self.server.server_address[1]}/v1"
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 
+    def holding(self, who=None):
+        return sum(1 for w, gate in self.held if not gate.is_set() and who in (None, w))
+
+    def release(self, who=None):
+        """Lets the request held longest answer; `who` narrows it to those of one model."""
+        next(gate for w, gate in self.held if not gate.is_set() and who in (None, w)).set()
+
     def close(self):
         self.go.set()
         self.mind.set()
+        for _, gate in self.held:
+            gate.set()
         self.server.shutdown()
         self.server.server_close()
 
@@ -238,8 +265,8 @@ def test_models_and_keys(app, api, fake):
     assert api.post("/api/ai/models/fast/test").json()["error"] == "no_model"
     save = lambda name, **k: api.put(f"/api/ai/models/{name}", json={"address": fake.address, "model": "model-a", **k})  # noqa: E731
     assert save("fast", key=KEY).status_code == 204 and save("Careful one", model="vendor/model-b:latest").status_code == 204
-    assert api.get("/api/ai/models").json()["models"] == [{"name": "Careful one", "address": fake.address, "model": "vendor/model-b:latest", "key": False, "default": False, "time_limit": 10, "thinking_off": False},
-                                                         {"name": "fast", "address": fake.address, "model": "model-a", "key": True, "default": True, "time_limit": 10, "thinking_off": False}]
+    assert api.get("/api/ai/models").json()["models"] == [{"name": "Careful one", "address": fake.address, "model": "vendor/model-b:latest", "key": False, "default": False, "time_limit": 10, "thinking_off": False, "reviews_at_once": 2},
+                                                         {"name": "fast", "address": fake.address, "model": "model-a", "key": True, "default": True, "time_limit": 10, "thinking_off": False, "reviews_at_once": 2}]
     r = api.post("/api/ai/models/fast/test").json()
     assert (r["reply"], r["model"], r["usage"]) == ("Hello there", "real-model-1", {"input": 7, "output": 3})
     assert fake.requests[0][2]["messages"] == [{"role": "user", "content": "Reply with the single word: ready"}] and len(fake.requests) == 1  # one fixed sentence, no code
@@ -562,7 +589,7 @@ def test_http_and_https_addresses_are_treated_alike(app, api, fake):
     address = fake.address.replace("127.0.0.1", "localhost")  # a host name, as an internal service has
     assert api.put("/api/ai/models/inside", json={"address": address, "model": "model-a", "key": KEY}).status_code == 204
     m, = api.get("/api/ai/models").json()["models"]
-    assert m == {"name": "inside", "address": address, "model": "model-a", "key": True, "default": True, "time_limit": 10, "thinking_off": False}
+    assert m == {"name": "inside", "address": address, "model": "model-a", "key": True, "default": True, "time_limit": 10, "thinking_off": False, "reviews_at_once": 2}
     assert api.post("/api/ai/models/inside/test").json()["reply"] == "Hello there"
     for ok in ("http://models.internal.example/team/v1", "http://10.0.0.5:8080/v1", "http://host", "http://host/v1/projects/a:b%20c", "https://host/v1"):
         assert ai.check_address(ok) == ok
@@ -992,7 +1019,7 @@ def test_chats_are_added_to_a_database_at_version_9(tmp_path, monkeypatch):
             c.execute("INSERT INTO draft(revision_id, body, created_at, updated_at) VALUES(1, 'kept', 't', 't')")
     assert old.one("PRAGMA user_version")["user_version"] == 9
     new = db.Database(tmp_path / "review.db")
-    assert new.one("PRAGMA user_version")["user_version"] == 11 and new.one("SELECT body FROM draft") == {"body": "kept"}
+    assert new.one("PRAGMA user_version")["user_version"] == 12 and new.one("SELECT body FROM draft") == {"body": "kept"}
     with new.write() as c:
         chat_id = c.execute("INSERT INTO chat(instance, project, iid, title, created_at, updated_at) VALUES('demo','p',1,'t','t','t')").lastrowid
         c.execute("INSERT INTO chat_message(chat_id, revision_id, role, text, status, created_at) VALUES(?,1,'assistant','','ANSWERING','t')", (chat_id,))
@@ -1368,7 +1395,7 @@ def test_steps_are_added_to_a_database_at_version_10(tmp_path, monkeypatch):
             c.execute("INSERT INTO chat(id, instance, project, iid, title, created_at, updated_at) VALUES(1,'demo','p',1,'t','t','t')")
             c.execute("INSERT INTO chat_message(chat_id, revision_id, role, text, status, created_at) VALUES(1,1,'assistant','kept','DONE','t')")
     new = db.Database(tmp_path / "review.db")
-    assert new.one("PRAGMA user_version")["user_version"] == 11 and new.one("SELECT text, steps, note FROM chat_message") == {"text": "kept", "steps": "[]", "note": None}
+    assert new.one("PRAGMA user_version")["user_version"] == 12 and new.one("SELECT text, steps, note FROM chat_message") == {"text": "kept", "steps": "[]", "note": None}
     assert chat.messages([{"role": "assistant", "text": "kept", "steps": "[]"}])[1] == {"role": "assistant", "content": "kept"}  # an answer without steps is sent as before
 
 
@@ -1394,3 +1421,281 @@ def test_streamed_function_calls_and_a_refusal_of_tools(gateway, fake):
     fake.mode, fake.calls = "ignores_stream", []
     assert ai._whole(json.dumps({"choices": [{"message": {"content": None, "tool_calls": [{"id": "c", "type": "function", "function": {"name": "list_folder", "arguments": "{}"}}, "junk"]}, "finish_reason": "tool_calls"}]}).encode()).tool_calls == [
         {"id": "c", "type": "function", "function": {"name": "list_folder", "arguments": "{}"}}]
+
+
+# --- reviews at the same time (issue #38, AD-30) ---------------------------------------------------------------------------
+# The stand-in service holds every answer until the test lets it go, so what runs and what waits is decided here, not by timing.
+
+EMPTY = ['{"summary": "s", "findings": []}']
+ask_review = start  # for a test that also uses the fixture of that name
+
+
+def model(api, fake, name="fast", at_once=None, service_model="model-a"):
+    r = api.put(f"/api/ai/models/{name}", json={"address": fake.address, "model": service_model, "key": KEY, **({} if at_once is None else {"reviews_at_once": at_once})})
+    assert r.status_code == 204, r.text
+
+
+def versions(app, api, n):
+    """n versions to review: the two demo merge requests, then synthetic copies of the first under other numbers (the same commits, so the same changes)."""
+    from conftest import PROJECT
+    first, second = (api.post("/api/open", json={"project": PROJECT, "iid": iid}).json()["revision"] for iid in (42, 43))
+    cols = [c["name"] for c in app.service.db.all("PRAGMA table_info(revision)") if c["name"] not in ("id", "iid")]
+    with app.service.db.write() as c:
+        more = [c.execute(f"INSERT INTO revision(iid, {', '.join(cols)}) SELECT ?, {', '.join(cols)} FROM revision WHERE id=?", (1000 + i, first)).lastrowid for i in range(n - 2)]
+    return [first, second, *more][:n]
+
+
+def states(api, runs):
+    return [api.get(f"/api/ai/runs/{r}").json()["status"] for r in runs]
+
+
+def ended(app, api, run_id):
+    """The review is over and its thread has given its place back and started whatever could start."""
+    r = finished(api, run_id)
+    until(lambda: run_id not in app.service.reviewer._running)
+    app.service.reviewer.schedule()  # what the thread does last; once more here, so that "still waiting" below is not a matter of timing
+    return r
+
+
+def test_two_reviews_run_at_the_same_time_and_a_third_waits_for_a_place(app, api, fake):
+    model(api, fake)  # the default: two at once
+    assert api.get("/api/ai/models").json()["models"][0]["reviews_at_once"] == 2
+    fake.mode, fake.pieces = "held", EMPTY
+    a, b, c = (start(api, v) for v in versions(app, api, 3))
+    until(lambda: fake.holding() == 2)
+    assert states(api, [a, b, c]) == ["REVIEWING", "REVIEWING", "QUEUED"] and len(fake.live) == 2 and len(fake.requests) == 2  # two merge requests are being reviewed at once
+    fake.release()
+    until(lambda: len(fake.requests) == 3 and fake.holding() == 2)  # one ended: the third starts
+    assert states(api, [c]) == ["REVIEWING"] and sorted(states(api, [a, b])) == ["COMPLETED", "REVIEWING"]
+    fake.release(), fake.release()
+    assert [finished(api, r)["status"] for r in (a, b, c)] == ["COMPLETED"] * 3 and fake.most == 2 and len(fake.requests) == 3
+    assert {m for m, _ in app.service.demo.requests} <= {"GET"}
+
+
+def test_one_at_once_is_as_before_strictly_one_after_another_in_the_order_asked(app, api, fake):
+    model(api, fake, at_once=1)
+    fake.mode, fake.pieces = "held", EMPTY
+    runs = [start(api, v) for v in versions(app, api, 4)]
+    for i, run_id in enumerate(runs):
+        until(lambda: fake.holding() == 1)
+        assert states(api, runs) == ["COMPLETED"] * i + ["REVIEWING"] + ["QUEUED"] * (3 - i) and len(fake.requests) == i + 1
+        fake.release()
+        assert ended(app, api, run_id)["status"] == "COMPLETED"
+    assert fake.most == 1
+
+
+def test_reviews_on_different_models_do_not_wait_for_each_other_and_each_model_starts_them_in_the_order_asked(app, api, fake):
+    model(api, fake, "fast", 1)
+    model(api, fake, "slow", 1, "model-b")
+    fake.mode, fake.pieces = "held", EMPTY
+    v = versions(app, api, 5)
+    f1, s1, f2, s2, f3 = (start(api, v[i], name) for i, name in enumerate(["fast", "slow", "fast", "slow", "fast"]))
+    until(lambda: fake.holding("model-a") == 1 and fake.holding("model-b") == 1)  # one of each, at the same time
+    assert states(api, [f1, s1, f2, s2, f3]) == ["REVIEWING", "REVIEWING", "QUEUED", "QUEUED", "QUEUED"]
+    q = {r["id"]: (r["status"], r["place"]) for r in api.get("/api/ai/queue").json()["reviews"]}
+    assert q == {f1: ("running", None), s1: ("running", None), f2: ("waiting", 1), s2: ("waiting", 1), f3: ("waiting", 2)}  # a place in line is per model
+    fake.release("model-b")
+    assert ended(app, api, s1)["status"] == "COMPLETED"
+    until(lambda: fake.holding("model-b") == 1)
+    assert states(api, [f1, s1, f2, s2, f3]) == ["REVIEWING", "COMPLETED", "QUEUED", "REVIEWING", "QUEUED"]  # the slow model went on; the fast one's line did not move
+    fake.release("model-a")
+    assert ended(app, api, f1)["status"] == "COMPLETED"
+    until(lambda: fake.holding("model-a") == 1)
+    assert states(api, [f2, f3]) == ["REVIEWING", "QUEUED"]  # first asked, first started
+    fake.release("model-a")
+    assert ended(app, api, f2)["status"] == "COMPLETED"
+    until(lambda: fake.holding("model-a") == 1)
+    fake.release(), fake.release()
+    assert [finished(api, r)["status"] for r in (s2, f3)] == ["COMPLETED"] * 2 and fake.peak == {"model-a": 1, "model-b": 1} and fake.most == 2
+
+
+def test_the_parts_of_one_review_never_overlap(app, api, fake, monkeypatch):
+    model(api, fake, at_once=2)
+    monkeypatch.setitem(review.PROFILES, "quick", review.Profile("quick", "diff-1", 2500, 8, 1000))
+    fake.who = lambda body: "43" if "docs/ledger.md" in body["messages"][1]["content"] else "42"  # which merge request a request is about
+    fake.mode, fake.pieces = "held", EMPTY
+    v = versions(app, api, 2)
+    a = start(api, v[0])
+    until(lambda: fake.holding("42") == 1)
+    parts = len(api.get(f"/api/ai/runs/{a}").json()["tasks"])
+    assert parts >= 3
+    seen = 0
+    for _ in range(parts):  # the second merge request's change is small: it is reviewed again beside each part of the first
+        b = start(api, v[1])
+        until(lambda: fake.holding("43") == 1 and fake.holding("42") == 1)
+        assert sorted(fake.live) == ["42", "43"] and [t["status"] for t in api.get(f"/api/ai/runs/{a}").json()["tasks"]].count("RUNNING") == 1
+        seen += 1
+        fake.release("43")
+        assert ended(app, api, b)["status"] == "COMPLETED"
+        fake.release("42")
+        until(lambda: fake.holding("42") == 1 or api.get(f"/api/ai/runs/{a}").json()["status"] in reviewer.FINAL)
+    r = finished(api, a)
+    assert r["status"] == "COMPLETED" and [t["status"] for t in r["tasks"]] == ["DONE"] * parts
+    assert fake.peak == {"42": 1, "43": 1} and fake.most == 2 and seen == parts and len(fake.requests) == 2 * parts  # every request was held, and no review ever had two
+
+
+def test_cancelling_a_waiting_review_frees_nothing_and_cancelling_a_running_one_frees_its_place(app, api, fake):
+    model(api, fake, at_once=1)
+    fake.mode, fake.pieces = "held", EMPTY
+    v = versions(app, api, 4)
+    a, b, c = (start(api, x) for x in v[:3])
+    until(lambda: fake.holding() == 1)
+    assert api.post(f"/api/ai/runs/{b}/cancel").status_code == 204  # one that waits
+    app.service.reviewer.schedule()
+    assert states(api, [a, b, c]) == ["REVIEWING", "CANCELLED", "QUEUED"] and len(fake.requests) == 1 and b not in app.service.reviewer._events
+    assert [(r["id"], r["status"], r["place"]) for r in api.get("/api/ai/queue").json()["reviews"]] == [(a, "running", None), (c, "waiting", 1)]
+    d = start(api, v[3])
+    assert api.post(f"/api/ai/runs/{a}/cancel").status_code == 204  # the one that runs: its place goes to the next in line
+    assert ended(app, api, a)["status"] == "CANCELLED"
+    until(lambda: len(fake.requests) == 2)
+    assert states(api, [c, d]) == ["REVIEWING", "QUEUED"]
+    fake.release(), fake.release()  # the cancelled one's request, which nobody waits for any more, and the third review's
+    assert ended(app, api, c)["status"] == "COMPLETED"
+    until(lambda: len(fake.requests) == 3)
+    fake.release()
+    assert finished(api, d)["status"] == "COMPLETED" and states(api, [b]) == ["CANCELLED"] and len(fake.requests) == 3  # the one cancelled while waiting was never sent
+
+
+def test_a_review_whose_worker_fails_frees_its_place(app, api, fake, monkeypatch, caplog):
+    model(api, fake, at_once=1)
+    fake.mode, fake.pieces = "held", EMPTY
+    v = versions(app, api, 4)
+    changes, finish = app.service.reviewer._changes, app.service.reviewer._finish
+
+    def broken(rev_id):
+        if rev_id in v[1:3]:
+            raise RuntimeError("secret code in an error")
+        return changes(rev_id)
+
+    def stuck(run_id, *a):  # and for one of them even marking it failed does not work
+        if run_id == c:
+            raise RuntimeError("database is locked")
+        return finish(run_id, *a)
+    monkeypatch.setattr(app.service.reviewer, "_changes", broken)
+    monkeypatch.setattr(app.service.reviewer, "_finish", stuck)
+    a, b, c, d = (start(api, x) for x in v)
+    until(lambda: fake.holding() == 1)
+    assert states(api, [a, b, c, d]) == ["REVIEWING", "QUEUED", "QUEUED", "QUEUED"]
+    fake.release()
+    until(lambda: fake.holding() == 1 and len(fake.requests) == 2)  # the two that failed did not keep the last one waiting
+    r = api.get(f"/api/ai/runs/{b}").json()
+    assert (r["status"], r["error"]) == ("FAILED", "Something went wrong while reviewing. Try again.") and states(api, [a, c, d]) == ["COMPLETED", "PLANNING", "REVIEWING"]
+    assert app.service.reviewer._running == {d: "fast"} and "secret code" not in caplog.text
+    assert api.post(f"/api/ai/runs/{c}/cancel").status_code == 204 and states(api, [c]) == ["CANCELLED"]  # the one left looking alive can still be ended
+    fake.release()
+    assert finished(api, d)["status"] == "COMPLETED"
+
+
+def test_lowering_and_raising_reviews_at_once_while_reviews_wait(app, api, fake):
+    model(api, fake, at_once=2)
+    fake.mode, fake.pieces = "held", EMPTY
+    runs = a, b, c, d, e = [start(api, v) for v in versions(app, api, 5)]
+    until(lambda: fake.holding() == 2)
+    model(api, fake, at_once=1)  # lowered: nothing that runs is stopped
+    assert states(api, runs) == ["REVIEWING", "REVIEWING", "QUEUED", "QUEUED", "QUEUED"] and fake.holding() == 2
+    fake.release()
+    until(lambda: "COMPLETED" in states(api, [a, b]))
+    first, other = (a, b) if states(api, [a]) == ["COMPLETED"] else (b, a)
+    assert ended(app, api, first)["status"] == "COMPLETED"
+    assert states(api, [c, d, e]) == ["QUEUED"] * 3 and len(fake.requests) == 2  # one still runs, and one at once is the rule now: the waiting ones start later
+    model(api, fake, at_once=3)  # raised: those waiting start at once, in order, up to the new number
+    until(lambda: fake.holding() == 3)
+    assert states(api, [other, c, d, e]) == ["REVIEWING", "REVIEWING", "REVIEWING", "QUEUED"]
+    for _ in range(4):
+        until(lambda: fake.holding() >= 1)
+        fake.release()
+    assert [finished(api, r)["status"] for r in runs] == ["COMPLETED"] * 5 and fake.most == 3
+
+
+def test_at_most_twenty_reviews_wait_or_run(app, api, fake):
+    assert reviewer.MAX_WAITING == 20
+    model(api, fake, at_once=1)
+    fake.mode, fake.pieces = "held", EMPTY
+    v = versions(app, api, 21)
+    runs = [start(api, x) for x in v[:20]]
+    until(lambda: fake.holding() == 1)
+    refused = api.post(f"/api/revisions/{v[20]}/ai/runs", json={"name": "fast"})
+    assert (refused.status_code, refused.json()) == (429, {"error": "busy", "message": "Several reviews are already waiting. Wait for one to finish, or cancel one."})
+    q = api.get("/api/ai/queue").json()["reviews"]
+    assert [r["id"] for r in q] == runs and [r["place"] for r in q] == [None, *range(1, 20)]
+    assert api.post(f"/api/ai/runs/{runs[7]}/cancel").status_code == 204
+    last = start(api, v[20])  # a place in the line is free again
+    assert [r["id"] for r in api.get("/api/ai/queue").json()["reviews"]] == [x for x in runs if x != runs[7]] + [last]
+    for r in (last, *reversed(runs)):  # those waiting first, so that none of them starts
+        api.post(f"/api/ai/runs/{r}/cancel")
+    assert {finished(api, r)["status"] for r in (*runs, last)} == {"CANCELLED"} and len(fake.requests) == 1
+
+
+def test_reviews_running_and_waiting_when_the_app_stopped_are_marked_and_never_resumed(start, fake):
+    first = start()
+    with first.client() as api:
+        api.put("/api/ai/models/fast", json={"address": fake.address, "model": "model-a", "key": KEY, "remember": True, "reviews_at_once": 2})
+        api.put("/api/ai/models/slow", json={"address": fake.address, "model": "model-b", "key": KEY, "remember": True, "reviews_at_once": 1})
+        fake.mode, fake.pieces = "held", EMPTY
+        v = versions(first, api, 5)
+        runs = [ask_review(api, v[i], name) for i, name in enumerate(["fast", "fast", "fast", "slow", "slow"])]
+        until(lambda: fake.holding() == 3)
+        assert states(api, runs) == ["REVIEWING", "REVIEWING", "QUEUED", "REVIEWING", "QUEUED"]
+    first.stop()
+    again = start()  # the same data folder, as after a stop or a crash
+    with again.client() as api:
+        got = [api.get(f"/api/ai/runs/{r}").json() for r in runs]
+        assert [r["status"] for r in got] == ["INTERRUPTED"] * 5 and all("stopped while this review was running" in r["error"] for r in got)
+        assert [[t["status"] for t in r["tasks"]] for r in got] == [["INTERRUPTED"], ["INTERRUPTED"], [], ["INTERRUPTED"], []]
+        assert api.get("/api/ai/queue").json() == {"reviews": []} and again.service.reviewer._running == {} and len(fake.requests) == 3  # nothing is asked again by itself
+        fake.mode = "ok"
+        assert finished(api, ask_review(api, v[2]))["status"] == "COMPLETED" and len(fake.requests) == 4  # asking again is the user's decision, and possible
+
+
+def test_reviews_at_once_is_checked_and_older_models_get_two(api, fake, tmp_path, monkeypatch):
+    save = lambda **k: api.put("/api/ai/models/fast", json={"address": fake.address, "model": "model-a", "key": KEY, **k})  # noqa: E731
+    for bad in (0, 9, -1, 1.5, "two", None, [2]):
+        assert save(reviews_at_once=bad).status_code == 422, bad
+    assert api.get("/api/ai/models").json() == {"models": []}
+    for good in (1, 8, 5):
+        assert save(reviews_at_once=good).status_code == 204 and api.get("/api/ai/models").json()["models"][0]["reviews_at_once"] == good
+    assert save().status_code == 204 and api.get("/api/ai/models").json()["models"][0]["reviews_at_once"] == 2  # not given: the default
+    from review_workbench import db
+    assert len(db.MIGRATIONS) == 12
+    with monkeypatch.context() as m:
+        m.setattr(db, "MIGRATIONS", db.MIGRATIONS[:11])
+        old = db.Database(tmp_path / "review.db")
+        with old.write() as c:
+            c.execute("INSERT INTO ai_model(name, address, model, created_at, time_limit, thinking_off) VALUES('slow', 'https://host/v1', 'model-a', 't', 25, 1)")
+    new = db.Database(tmp_path / "review.db")
+    assert new.one("SELECT name, time_limit, thinking_off, reviews_at_once FROM ai_model") == {"name": "slow", "time_limit": 25, "thinking_off": 1, "reviews_at_once": 2}
+
+
+def test_the_list_of_reviews_names_each_one_and_holds_nothing_secret(app, api, fake):
+    import httpx
+    from conftest import PROJECT
+    assert api.get("/api/ai/queue").json() == {"reviews": []}
+    model(api, fake, "fast", 1)
+    model(api, fake, "slow", 1, "model-b")
+    fake.mode, fake.pieces = "held", EMPTY
+    v = versions(app, api, 3)
+    waiting, slow, running = start(api, v[2]), start(api, v[1], "slow"), None
+    until(lambda: fake.holding() == 2)
+    assert api.post(f"/api/ai/runs/{waiting}/cancel").status_code == 204  # so that the one asked first is not the one running
+    running, waiting = start(api, v[0]), start(api, v[2])
+    until(lambda: fake.holding("model-a") == 2)  # the cancelled one's request is still held by the service, which nobody waits for
+    raw = api.get("/api/ai/queue")
+    q = raw.json()["reviews"]
+    head = {x: app.service.db.one("SELECT head_sha FROM revision WHERE id=?", x)["head_sha"] for x in v}
+    asked = {r["id"]: r.pop("created_at") for r in q}
+    assert q == [  # those running first, then those waiting; each group in the order asked
+        dict(id=slow, revision=v[1], name="slow", model="model-b", status="running", parts=1, part=1, place=None, project=PROJECT, iid=43, version=1, head_sha=head[v[1]], title="Document the ledger client"),
+        dict(id=running, revision=v[0], name="fast", model="model-a", status="running", parts=1, part=1, place=None, project=PROJECT, iid=42, version=1, head_sha=head[v[0]], title="Retry temporary card failures"),
+        dict(id=waiting, revision=v[2], name="fast", model="model-a", status="waiting", parts=0, part=0, place=1, project=PROJECT, iid=1000, version=1, head_sha=head[v[2]], title="Retry temporary card failures")]
+    assert all(time.time() - datetime.fromisoformat(t).timestamp() < 30 for t in asked.values())
+    sent = [line.strip() for _, _, body in fake.requests for m in body["messages"] for line in m["content"].splitlines() if len(line.strip()) > 20]
+    assert KEY not in raw.text and fake.address not in raw.text and "address" not in raw.text and any("chargeWithRetry" in line for line in sent)
+    assert len(sent) > 100 and not any(line in raw.text for line in sent)  # no instruction text and no code
+    with httpx.Client(base_url=app.url, headers={"Origin": app.url}) as other:  # a page without this app's session gets nothing
+        r = other.get("/api/ai/queue")
+        assert (r.status_code, r.json()["error"]) == (401, "session")
+    assert api.post("/api/ai/queue").status_code in (404, 405)  # read-only
+    for r in (slow, running, waiting):
+        api.post(f"/api/ai/runs/{r}/cancel")
+    until(lambda: api.get("/api/ai/queue").json() == {"reviews": []})
+    assert {m for m, _ in app.service.demo.requests} <= {"GET"}

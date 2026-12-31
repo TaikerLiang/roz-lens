@@ -1,10 +1,10 @@
 """Reviews by a model as persistent runs (AI-1). A run belongs to one immutable version (base and head commit), records which model, profile and
-instruction version it used, and is never replaced: a new review is a new run. Runs execute one at a time on a background thread, report
+instruction version it used, and is never replaced: a new review is a new run. Each run executes on its own background thread, its parts one
+after another; a model runs as many reviews at the same time as its setting allows and the others wait in the order asked (AD-30). Runs report
 progress, can be cancelled, and a run that was going on when the app stopped is marked interrupted, never resumed by itself: asking a model
 again is always the user's decision. Only this module and the evaluation decide what is sent, and both take it from review.py."""
 import json
 import logging
-import queue
 import sqlite3
 import threading
 import time
@@ -15,7 +15,7 @@ from . import ai, review
 ACTIVE = ("QUEUED", "PLANNING", "COLLECTING_CONTEXT", "REVIEWING", "VERIFYING")
 FINAL = ("COMPLETED", "PARTIAL", "FAILED", "CANCELLED", "INTERRUPTED")
 FATAL = {"no_key", "bad_address", "key_rejected", "not_found", "redirect_refused", "tls_error", "thinking_refused"}  # every later request of the run would fail the same way
-MAX_WAITING = 4  # runs queued or running at once, over all merge requests
+MAX_WAITING = 20  # runs queued or running at once, over all merge requests
 log = logging.getLogger(__name__)
 
 
@@ -37,7 +37,7 @@ class Reviewer:
     def __init__(self, db, changes, gateway):
         """changes(revision id) -> [review.Change]; gateway(model name) -> (ai.Gateway, {name, address, model}), raising ai.AIError or Refused."""
         self.db, self._changes, self._gateway = db, changes, gateway
-        self._queue, self._events, self._streams, self._lock, self._worker = queue.Queue(), {}, {}, threading.Lock(), None
+        self._events, self._streams, self._lock, self._running = {}, {}, threading.Lock(), {}  # _running: run id -> model name, for each run that has a thread
         self.recover()
 
     def recover(self):
@@ -65,11 +65,19 @@ class Reviewer:
             raise Refused(409, "running", "A review of this version is already running.") from None
         with self._lock:
             self._events[run_id] = threading.Event()
-            if not self._worker or not self._worker.is_alive():
-                self._worker = threading.Thread(target=self._work, name="reviews", daemon=True)
-                self._worker.start()
-        self._queue.put(run_id)
+        self.schedule()
         return run_id
+
+    def schedule(self):
+        """Starts every waiting review whose model has a free place, first asked first (AD-30). Called when a review is asked for, when one ends and
+        when a model is saved. The places taken are the threads that exist, so whatever happened to a review, its place is free once its thread ends."""
+        with self._lock:
+            limits = {m["name"]: m["reviews_at_once"] for m in self.db.all("SELECT name, reviews_at_once FROM ai_model")}
+            for r in self.db.all("SELECT id, name FROM ai_run WHERE status='QUEUED' ORDER BY id"):
+                taken = sum(1 for name in self._running.values() if name == r["name"])
+                if r["id"] in self._events and r["id"] not in self._running and taken < limits.get(r["name"], 1):  # no event: start() has not finished with it yet
+                    threading.Thread(target=self._work, args=(r["id"],), name=f"review-{r['id']}", daemon=True).start()
+                    self._running[r["id"]] = r["name"]
 
     def cancel(self, run_id):
         with self.db.write() as c:
@@ -86,6 +94,8 @@ class Reviewer:
             c.execute("UPDATE ai_task SET status='CANCELLED' WHERE run_id=? AND status IN ('QUEUED', 'RUNNING') AND (SELECT status FROM ai_run WHERE id=?)='CANCELLED'", (run_id, run_id))
         with self._lock:
             stream = self._streams.get(run_id)
+            if run_id not in self._running:
+                self._events.pop(run_id, None)  # it was waiting and never got a thread, which would have dropped it
         if stream:
             stream.close()  # stops the request now, also one still waiting for the model to start answering
 
@@ -94,6 +104,15 @@ class Reviewer:
         return self.db.all("""SELECT r.id, r.status, r.name, r.model, r.profile, r.created_at, r.finished_at,
                                      (SELECT COUNT(*) FROM ai_finding f WHERE f.run_id=r.id) AS findings, (SELECT COUNT(*) FROM ai_finding f WHERE f.run_id=r.id AND f.state='open') AS open
                               FROM ai_run r WHERE r.revision_id=? ORDER BY r.id DESC""", rev_id)
+
+    def queue(self):
+        """Every review that is running or waiting, over all merge requests: the running ones first, each group in the order asked. A waiting one has
+        its place in line for its model. Only names, numbers and times: no text that was sent or received, no address and no key."""
+        rows = self.db.all(f"""SELECT r.id, r.revision_id AS revision, r.name, r.model, r.status, r.created_at,
+                                      (SELECT COUNT(*) FROM ai_task t WHERE t.run_id=r.id) AS parts, (SELECT COUNT(*) FROM ai_task t WHERE t.run_id=r.id AND t.status!='QUEUED') AS part,
+                                      (SELECT COUNT(*) FROM ai_run q WHERE q.status='QUEUED' AND q.name=r.name AND q.id<=r.id) AS place
+                               FROM ai_run r WHERE r.status IN {ACTIVE} ORDER BY r.status='QUEUED', r.id""")
+        return [{**r, "status": "waiting" if r["status"] == "QUEUED" else "running", "place": r["place"] if r["status"] == "QUEUED" else None} for r in rows]
 
     def run(self, run_id):
         r = self.db.one("SELECT * FROM ai_run WHERE id=?", run_id)
@@ -111,21 +130,24 @@ class Reviewer:
         return r
 
     # --- running ----------------------------------------------------------------------------------------------------------------
-    def _work(self):
-        while True:
-            run_id = self._queue.get()
+    def _work(self, run_id):
+        try:
+            self._execute(run_id)
+        except Exception as e:  # never leave a run looking alive; the text of an error can quote code, so only its kind is logged
+            log.error("review %s failed: %s", run_id, type(e).__name__)
             try:
-                self._execute(run_id)
-            except Exception as e:  # never leave a run looking alive; the text of an error can quote code, so only its kind is logged
-                log.error("review %s failed: %s", run_id, type(e).__name__)
-                try:
-                    self._finish(run_id, "FAILED", "Something went wrong while reviewing. Try again.")
-                except Exception as e2:  # the run stays active; cancel() can still end it, since no worker holds it any more
-                    log.error("review %s could not be marked failed: %s", run_id, type(e2).__name__)
-            finally:
-                with self._lock:
-                    self._events.pop(run_id, None)
-                    self._streams.pop(run_id, None)
+                self._finish(run_id, "FAILED", "Something went wrong while reviewing. Try again.")
+            except Exception as e2:  # the run stays active; cancel() can still end it, since no worker holds it any more
+                log.error("review %s could not be marked failed: %s", run_id, type(e2).__name__)
+        finally:
+            with self._lock:
+                self._events.pop(run_id, None)
+                self._streams.pop(run_id, None)
+                self._running.pop(run_id, None)
+            try:
+                self.schedule()  # its place is free: the next one waiting for this model starts
+            except Exception as e:  # the next review asked for, or the next to end, schedules again
+                log.error("the next review could not be started: %s", type(e).__name__)
 
     def _move(self, run_id, before, after, **values):
         sets = "".join(f", {k}=?" for k in values)

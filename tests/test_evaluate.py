@@ -382,3 +382,32 @@ def test_a_live_run_uses_the_models_time_limit_and_thinking_setting_like_the_app
         assert evaluate.streamed(gateway)(ASK, 50).text == "Hello there" and fake.requests[0][2]["chat_template_kwargs"] == {"enable_thinking": False}
     finally:
         fake.close()
+
+
+def test_the_evaluation_sends_one_request_at_a_time_whatever_the_models_reviews_at_once(tmp_path, monkeypatch):
+    """Issue #38, AD-30: reviews in the app may run at the same time; the evaluation does not, and does not read that setting."""
+    from test_ai import KEY, Fake
+
+    from review_workbench import credentials, db
+
+    class Keys:
+        def __init__(self, backend):
+            pass
+
+        def get(self, name):
+            return KEY
+    monkeypatch.setattr(credentials, "TokenStore", Keys)  # never the real credential store
+    monkeypatch.setattr(credentials, "secure_backend", lambda: None)
+    fake = Fake()
+    fake.pieces = ['{"summary": "Looks fine.", "findings": []}']
+    try:
+        with db.Database(tmp_path / "review.db").write() as c:
+            c.execute("INSERT INTO ai_model(name, address, model, created_at, reviews_at_once) VALUES('many', ?, 'model-a', 't', 8)", (fake.address,))
+        gateway, m = evaluate._model(tmp_path, "many", None)
+        assert "reviews_at_once" not in m
+        cases = evaluate.load("eval")
+        results = [evaluate.review_case(c, "A", evaluate.streamed(gateway), tmp_path / "out") for c in cases]
+        assert len(fake.requests) == sum(len(r["parts"]) for r in results) > len(cases) > 3 and fake.most == 1 and fake.live == []  # the large case is several requests
+    finally:
+        fake.close()
+    assert not re.search(r"thread|concurrent|asyncio|multiprocessing|reviews_at_once", (ROOT / "review_workbench/evaluate.py").read_text(), re.I)

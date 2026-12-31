@@ -204,8 +204,9 @@ def create_app(service: Service, port: int, static: Path | None = None) -> FastA
     @app.put("/api/ai/models/{name}", status_code=204)
     def save_ai_model(name: ModelName, address: Annotated[str, Body(min_length=1, max_length=500)], model: Annotated[str, Body(pattern=r"^[A-Za-z0-9][A-Za-z0-9._:/@\-]{0,199}$")],
                       key: Annotated[str, Body(pattern=r"^[\x21-\x7e]{0,500}$")] = "", remember: Annotated[bool, Body()] = False,
-                      time_limit: Annotated[int, Body(ge=1, le=60)] = 10, thinking_off: Annotated[bool, Body()] = False):
-        s.save_ai_model(name, address, model, key, remember, time_limit, thinking_off)
+                      time_limit: Annotated[int, Body(ge=1, le=60)] = 10, thinking_off: Annotated[bool, Body()] = False,
+                      reviews_at_once: Annotated[int, Body(ge=1, le=8)] = 2):
+        s.save_ai_model(name, address, model, key, remember, time_limit, thinking_off, reviews_at_once)
 
     @app.delete("/api/ai/models/{name}", status_code=204)
     def delete_ai_model(name: ModelName):
@@ -231,6 +232,11 @@ def create_app(service: Service, port: int, static: Path | None = None) -> FastA
     @app.get("/api/ai/runs/{run}")
     def ai_run(run: int):
         return s.ai_run(run)
+
+    @app.get("/api/ai/queue")
+    def ai_queue():
+        """The reviews running and waiting, over all merge requests (issue #38). It reads this app's own records only."""
+        return s.ai_queue()
 
     @app.post("/api/ai/runs/{run}/cancel", status_code=204)
     def cancel_ai_run(run: int):

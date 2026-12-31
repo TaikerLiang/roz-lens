@@ -5,7 +5,13 @@ Notable changes to Roz Lens (called Review Workbench in 0.1.0), newest first. Nu
 ## Unreleased
 
 ### Added
+- Reviews of different merge requests run at the same time (issue #38, AD-30). Each model has a new setting, **Reviews at once** (1 to 8, 2 unless you change it, in Settings → AI models): that many reviews using the model run at once and the others wait in the order they were asked for. Reviews that use different models do not wait for each other. The parts of one review are still sent one after another. Too many at once may slow the model service down or make it refuse requests. The evaluation command is unchanged: it still sends one request at a time.
+- The AI tab lists every part of a review: its files, whether it is waiting, running, done, failed, skipped or cancelled, and how long it took; a failed part shows its error. The list is open while the review runs and folded afterwards (issue #38).
+- The top bar of every page shows how many reviews are running and waiting, and opens a list of them over all merge requests: which merge request and version, the model, the part it is at or its place in line, when it was asked for, a link to its AI tab and **Cancel** (issue #38).
 - The chat can read the repository by itself while it answers: read a file, search the code, list a folder, and find definitions or references when code navigation is on. Every step is shown as a line between the question and the answer as it happens, kept with the answer and clickable to open the file; there is no approval per read, and Stop works at any moment. Reads come only from the commit being reviewed; nothing is run, written or fetched. At most 10 steps and 200,000 characters per answer. A model service that refuses tool calling gets the question again without tools, with a note in the answer. Tool calling must be turned on in the service, for example `--enable-auto-tool-choice --tool-call-parser hermes` in vLLM for Qwen3. Reviews are unchanged (issue #36, AD-29).
+
+### Changed
+- Up to 20 reviews can be running or waiting, instead of 4 (issue #38, AD-30).
 
 ## 0.3.0 (2026-12-30)
 

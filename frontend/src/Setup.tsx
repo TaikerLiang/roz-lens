@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react'
-import { AiModels } from './Ai'
+import { AiModels, ReviewQueue } from './Ai'
 import { api, type Status } from './api'
 import { Brand, Failure } from './ui'
 
@@ -30,7 +30,7 @@ export function Setup({ status, hash, changed }: { status: Status; hash: string;
   const ai = hash === '#/settings/ai'
   return <main className="gate settings">
     <Brand />
-    <a href="#/">← Back to merge requests</a>
+    <div className="inline"><a href="#/">← Back to merge requests</a><span className="grow" /><ReviewQueue /></div>
     <h1>Settings</h1>
     <div className="tabs" role="tablist" aria-label="Settings"><a role="tab" aria-selected={!ai} href="#/settings">GitLab</a><a role="tab" aria-selected={ai} href="#/settings/ai">AI models</a></div>
     {ai ? <AiModels /> : <GitLab status={status} first={false} saved={changed} />}

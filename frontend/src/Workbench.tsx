@@ -1,5 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef, useState } from 'react'
+import { ReviewQueue } from './Ai'
 import { type Navigation, api, get, query, type ChangedFile, type Preferences, type Revision, type Tab } from './api'
 import { DiffPane, FilePane, type Jump } from './DiffPane'
 import { Help, Palette, QuickOpen, SearchPanel, type Command, type Search } from './Find'
@@ -10,7 +11,7 @@ import { Busy, Divider, Failure, partial, short } from './ui'
 
 const same = (a: Tab, b: Tab) => a.kind === b.kind && a.path === b.path && a.commit === b.commit
 const MARK = { added: 'A', deleted: 'D', renamed: 'R', modified: 'M' }
-export interface Props { id: number; prefs: Preferences; save: (p: Partial<Preferences>) => void; demo: boolean }
+export interface Props { id: number; prefs: Preferences; save: (p: Partial<Preferences>) => void; demo: boolean; ai?: boolean }
 
 export function Workbench(props: Props) {
   const rev = useQuery({ queryKey: ['revision', props.id], queryFn: () => get<Revision>(`/revisions/${props.id}`) })
@@ -20,10 +21,10 @@ export function Workbench(props: Props) {
 
 const typing = (t: EventTarget | null) => t instanceof HTMLElement && (!!t.closest('.inset, dialog') || (t.matches('input:not([type=checkbox]), textarea, select') && !t.closest('.monaco-editor')))
 
-function Loaded({ id, prefs, save, demo, rev }: Props & { rev: Revision }) {
+function Loaded({ id, prefs, save, demo, ai, rev }: Props & { rev: Revision }) {
   const client = useQueryClient()
   const [{ tabs, active }, setTabs] = useState<{ tabs: Tab[]; active: number }>(() => rev.tabs ?? { tabs: [{ kind: 'overview', path: '', commit: null, top: 1 }], active: 0 })
-  const [left, setLeft] = useState<'changes' | 'files' | 'search'>('changes'), [right, setRight] = useState<PanelTab>('discussions'), [commit, setCommit] = useState<string | null>(null)
+  const [left, setLeft] = useState<'changes' | 'files' | 'search'>('changes'), [right, setRight] = useState<PanelTab>(ai ? 'ai' : 'discussions'), [commit, setCommit] = useState<string | null>(null)
   const [search, setSearch] = useState<Search>({ q: '', regex: false, case: false, glob: '' }), [dialog, setDialog] = useState<'quick' | 'help' | 'palette' | null>(null), [jump, setJump] = useState<Jump | null>(null), jumped = useRef(0), [error, setError] = useState<unknown>(null), [refreshing, setRefreshing] = useState(false)
   // Looks for a newer version once a minute while the page is visible. It never changes what is on screen.
   const remote = useQuery({ queryKey: ['remote', id], queryFn: () => get<{ newer: boolean }>(`/revisions/${id}/remote`), refetchInterval: 60_000, staleTime: 0 })
@@ -55,6 +56,10 @@ function Loaded({ id, prefs, save, demo, rev }: Props & { rev: Revision }) {
   const chatOpener = useRef(openChat)
   chatOpener.current = openChat
   useEffect(() => { const f = () => chatOpener.current(); addEventListener('rw-open-chat', f); return () => removeEventListener('rw-open-chat', f) }, [])
+  // The list of reviews links to a merge request's AI tab: by the address when this page opens with it, by an event when it is already open.
+  const aiOpener = useRef(() => {})
+  aiOpener.current = () => { setRight('ai'); if (!prefs.right_open) save({ right_open: true }) }
+  useEffect(() => { const f = () => aiOpener.current(); if (ai) f(); addEventListener('rw-open-ai', f); return () => removeEventListener('rw-open-ai', f) }, [ai])
   const step = (by: number) => { if (!files?.length) return; const list = inTreeOrder(files), i = list.findIndex(f => f.path === tab?.path); openDiff(list[Math.max(0, Math.min(list.length - 1, i < 0 ? 0 : i + by))].path) }
   const threads = useThreads(rev).data?.threads
   /** The next file that is not viewed yet, after the one on screen, going round at the end. */
@@ -72,7 +77,7 @@ function Loaded({ id, prefs, save, demo, rev }: Props & { rev: Revision }) {
     ['Go back to where you were', 'Alt + ←', () => travel('back')], ['Go forward again', 'Alt + →', () => travel('forward')],
     ['Next changed file', ']', () => step(1)], ['Previous changed file', '[', () => step(-1)],
     ...(tab?.kind === 'diff' && !tab.commit ? [[viewed.has(tab.path) ? 'Mark this file not viewed' : 'Mark this file viewed', 'v', () => setViewed(tab.path, !viewed.has(tab.path))] as Command] : []),
-    ['Draft a comment on the selected lines', 'c', () => dispatchEvent(new Event('rw-draft'))], ['Ask AI about the selected lines', 'a', () => dispatchEvent(new Event('rw-ask'))], ['Chat with the model', '', openChat], ['Write a general draft', '', writeGeneral], ['Show the overview', '', () => open({ kind: 'overview', path: '', commit: null })],
+    ['Draft a comment on the selected lines', 'c', () => dispatchEvent(new Event('rw-draft'))], ['Ask AI about the selected lines', 'a', () => dispatchEvent(new Event('rw-ask'))], ['Chat with the model', '', openChat], ['Reviews running and waiting', '', () => dispatchEvent(new Event('rw-reviews'))], ['Write a general draft', '', writeGeneral], ['Show the overview', '', () => open({ kind: 'overview', path: '', commit: null })],
     ['Check GitLab for changes', '', refresh], ['Layout: side by side', '', () => save({ layout: 'split' })], ['Layout: unified', '', () => save({ layout: 'unified' })], ['Layout: full file', '', () => save({ layout: 'file' })],
     ['Theme: follow the system', '', () => save({ theme: 'system' })], ['Theme: light', '', () => save({ theme: 'light' })], ['Theme: dark', '', () => save({ theme: 'dark' })],
     ['Larger code', '', () => save({ font_size: Math.min(22, prefs.font_size + 1) })], ['Smaller code', '', () => save({ font_size: Math.max(10, prefs.font_size - 1) })],
@@ -113,7 +118,7 @@ function Loaded({ id, prefs, save, demo, rev }: Props & { rev: Revision }) {
   return <div className="workbench" style={{ gridTemplateColumns: `${prefs.left_open ? `${prefs.left}px 5px` : '0 0'} minmax(0, 1fr) ${prefs.right_open ? `5px ${prefs.right}px` : '0 28px'}` }}>
     <header className="bar">
       <a href="#/" aria-label="Back to merge requests">←</a><strong className="title" title={rev.mr.title}>{rev.mr.title}</strong><span className="hint">{rev.project} !{rev.mr.iid}</span>
-      <span className="grow" />{demo && <span className="tag">Demo data</span>}
+      <span className="grow" />{demo && <span className="tag">Demo data</span>}<ReviewQueue />
       <select aria-label="Version" value={id} onChange={e => showRevision(+e.target.value)}>{rev.revisions.map(r => <option key={r.id} value={r.id}>{r.version ? `Version ${r.version}` : 'Version'} ({short(r.head_sha)}){r.drafts ? `, ${r.drafts} drafts` : ''}</option>)}</select>
       <button onClick={refresh} disabled={refreshing}>{refreshing ? 'Refreshing…' : 'Refresh'}</button>
       <button aria-pressed={prefs.left_open} onClick={() => save({ left_open: !prefs.left_open })}>Files</button><button aria-pressed={prefs.right_open} onClick={() => save({ right_open: !prefs.right_open })}>Review</button>

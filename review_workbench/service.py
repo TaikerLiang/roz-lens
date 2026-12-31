@@ -332,10 +332,10 @@ class Service:
     def ai_models(self):
         default = self.setting("ai_default")
         return dict(models=[dict(name=m["name"], address=m["address"], model=m["model"], key=bool(self.ai_keys.get("ai:" + m["name"])), default=m["name"] == default,
-                                                                 time_limit=m["time_limit"], thinking_off=bool(m["thinking_off"]))
-                                                                     for m in self.db.all("SELECT name, address, model, time_limit, thinking_off FROM ai_model ORDER BY name COLLATE NOCASE")])
+                                                                 time_limit=m["time_limit"], thinking_off=bool(m["thinking_off"]), reviews_at_once=m["reviews_at_once"])
+                                                                     for m in self.db.all("SELECT name, address, model, time_limit, thinking_off, reviews_at_once FROM ai_model ORDER BY name COLLATE NOCASE")])
 
-    def save_ai_model(self, name, address, model, key, remember, time_limit=10, thinking_off=False):
+    def save_ai_model(self, name, address, model, key, remember, time_limit=10, thinking_off=False, reviews_at_once=2):
         address = ai.check_address(address)
         old = self.db.one("SELECT address FROM ai_model WHERE name=?", name)
         if not old and self.db.one("SELECT COUNT(*) AS n FROM ai_model")["n"] >= 20:
@@ -343,15 +343,17 @@ class Service:
         if old and old["address"] != address and not key:  # a stored key is never sent to a new address
             self.forget_ai_key(name)
         with self.db.write() as c:
-            c.execute("""INSERT INTO ai_model(name, address, model, created_at, time_limit, thinking_off) VALUES(?,?,?,?,?,?)
-                         ON CONFLICT(name) DO UPDATE SET address=excluded.address, model=excluded.model, time_limit=excluded.time_limit, thinking_off=excluded.thinking_off""",
-                      (name, address, model, now(), time_limit, int(thinking_off)))
+            c.execute("""INSERT INTO ai_model(name, address, model, created_at, time_limit, thinking_off, reviews_at_once) VALUES(?,?,?,?,?,?,?)
+                         ON CONFLICT(name) DO UPDATE SET address=excluded.address, model=excluded.model, time_limit=excluded.time_limit, thinking_off=excluded.thinking_off,
+                                                         reviews_at_once=excluded.reviews_at_once""",
+                      (name, address, model, now(), time_limit, int(thinking_off), reviews_at_once))
         if key:
             if not remember:
                 self.forget_ai_key(name)  # otherwise an older stored key would come back after a restart
             self.ai_keys.set("ai:" + name, key, remember)
         if not self.setting("ai_default"):
             self.put_setting("ai_default", name)
+        self.reviewer.schedule()  # more reviews at once: those waiting for this model start now; fewer: they start later, and none is stopped (AD-30)
 
     def forget_ai_key(self, name):
         if not self.ai_keys.clear("ai:" + name):
@@ -430,6 +432,15 @@ class Service:
             raise AppError(404, "not_found", "That review does not exist.")
         self._revision(run["revision_id"])
         return run
+
+    def ai_queue(self):
+        """The reviews that are running or waiting, over all merge requests of this GitLab, each with what is needed to name it and to open it."""
+        out = []
+        for q in self.reviewer.queue():
+            r = self.db.one("SELECT project, iid, version, head_sha, snapshot FROM revision WHERE id=? AND instance=?", q["revision"], self.instance)
+            if r:
+                out.append({**q, "project": r["project"], "iid": r["iid"], "version": r["version"], "head_sha": r["head_sha"], "title": json.loads(r["snapshot"])["title"]})
+        return dict(reviews=out)
 
     def start_ai_run(self, rev_id, name=None, profile="quick"):
         self._revision(rev_id)
