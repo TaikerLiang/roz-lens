@@ -419,7 +419,8 @@ def test_no_ai_or_remote_assets_and_language_servers_only_in_the_sandbox(app, ap
     assert not re.search(r"\bgit\b|gitlab|subprocess|\bopen\(", py["ai.py"].split('"""', 2)[2])  # the gateway reads no code and no GitLab data by itself
     routes = {(m, r.path) for r in app.app.routes if hasattr(r, "methods") for m in r.methods if "/ai" in r.path}
     assert routes == {("GET", "/api/ai/models"), ("PUT", "/api/ai/models/{name}"), ("DELETE", "/api/ai/models/{name}"), ("POST", "/api/ai/models/{name}/test"), ("PUT", "/api/ai/default"),
-                      ("GET", "/api/revisions/{rev}/ai/runs"), ("POST", "/api/revisions/{rev}/ai/runs"), ("GET", "/api/ai/runs/{run}"), ("POST", "/api/ai/runs/{run}/cancel"), ("POST", "/api/ai/findings/{finding}/draft"), ("POST", "/api/ai/findings/{finding}/dismiss")}
+                      ("GET", "/api/revisions/{rev}/ai/runs"), ("POST", "/api/revisions/{rev}/ai/runs"), ("GET", "/api/ai/runs/{run}"), ("POST", "/api/ai/runs/{run}/cancel"), ("POST", "/api/ai/findings/{finding}/draft"), ("POST", "/api/ai/findings/{finding}/dismiss"),
+                      ("GET", "/api/ai/queue")}  # the reviews running and waiting (issue #38, AD-30): this app's own records, read only
     # The chat (AD-28): the two routes that ask a question are the only other ones that reach a model; the others read, stop, delete or make a local draft.
     chats = {(m, r.path) for r in app.app.routes if hasattr(r, "methods") for m in r.methods if "chat" in r.path}
     assert chats == {("POST", "/api/revisions/{rev}/chats"), ("POST", "/api/revisions/{rev}/chats/{chat_id}/messages"), ("POST", "/api/revisions/{rev}/chat-attachment"), ("GET", "/api/revisions/{rev}/chats"),

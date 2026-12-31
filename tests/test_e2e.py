@@ -688,12 +688,14 @@ def test_add_and_test_an_ai_model(app, visit):
         page.get_by_label("API key").fill(KEY)
         assert page.get_by_label("Time limit in minutes").input_value() == "10" and not page.get_by_label("Turn off thinking").is_checked()  # the defaults
         page.get_by_label("Time limit in minutes").fill("25")
+        assert page.get_by_label("Reviews at once").input_value() == "2" and page.get_by_text("Too many may slow the model service down or make it refuse requests.").count() == 1  # issue #38
+        page.get_by_label("Reviews at once").fill("3")
         page.get_by_label("Turn off thinking").check()
         page.get_by_role("button", name="Save").click()
         row = page.locator(".models li", has_text="Fast")
         row.get_by_text("Key saved").wait_for()
         assert row.get_by_text(f"model-a at {fake.address}", exact=True).count() == 1 and row.get_by_text("Default").count() == 1
-        assert row.get_by_text("Thinking off", exact=True).count() == 1 and row.get_by_text("Time limit: 25 minutes per request").count() == 1
+        assert row.get_by_text("Thinking off", exact=True).count() == 1 and row.get_by_text("Time limit: 25 minutes per request · 3 reviews at once", exact=True).count() == 1
         row.get_by_role("button", name="Test").click()
         row.get_by_text("as real-model-1: “Hello there”").wait_for()
         assert fake.requests[0][2]["chat_template_kwargs"] == {"enable_thinking": False}
@@ -702,7 +704,8 @@ def test_add_and_test_an_ai_model(app, visit):
         row.get_by_text("The model service did not accept the API key.").wait_for()
         assert KEY not in page.content() and [b["messages"][0]["content"] for _, _, b in fake.requests] == ["Reply with the single word: ready"] * 2
         row.get_by_role("button", name="Edit").click()
-        assert page.get_by_label("Time limit in minutes").input_value() == "25" and page.get_by_label("Turn off thinking").is_checked()
+        assert page.get_by_label("Time limit in minutes").input_value() == "25" and page.get_by_label("Turn off thinking").is_checked() and page.get_by_label("Reviews at once").input_value() == "3"
+        page.get_by_label("Reviews at once").fill("1")
         page.get_by_label("Turn off thinking").uncheck()
         page.get_by_label("Address").fill("ftp://nope")
         page.get_by_role("button", name="Save").click()
@@ -711,7 +714,7 @@ def test_add_and_test_an_ai_model(app, visit):
         page.get_by_role("button", name="Save").click()
         row.get_by_text("model-a at http://models.internal.example/v1").wait_for()
         assert row.get_by_text("No key").count() == 1  # the key did not follow to the new address
-        assert row.get_by_text("Thinking off").count() == 0 and row.get_by_text("Time limit: 25 minutes per request").count() == 1
+        assert row.get_by_text("Thinking off").count() == 0 and row.get_by_text("Time limit: 25 minutes per request · 1 review at once", exact=True).count() == 1
         row.get_by_role("button", name="Remove").click()
         page.get_by_text("No models yet.").wait_for()
         page.get_by_role("tab", name="GitLab").click()
@@ -764,7 +767,7 @@ def test_ai_review_in_the_side_panel(app, visit):
         page.wait_for_timeout(2100)
         assert re.search(r"thinking… 28 characters · [2-9] s of 10 min", status.inner_text())  # the time goes on while nothing arrives
         fake.mind.set()
-        page.get_by_text("receiving the answer… 12 characters").wait_for()
+        status.get_by_text("receiving the answer… 12 characters").wait_for()  # the same is said in the row of the running part (issue #38)
         page.get_by_role("button", name="Cancel").click()
         page.get_by_role("status").get_by_text("Cancelled ·").wait_for()
         which = page.get_by_role("combobox", name="Which review")
@@ -1090,5 +1093,135 @@ def test_chat_steps_are_shown_as_they_happen_and_after_a_reload(app, visit):
         page.locator(".tab.selected", has_text="PaymentService.java file").wait_for()
         page.locator(".pane[data-side=file] .row-picked").wait_for()
         assert steps.nth(1).get_by_role("button").count() == 0 and {m for m, _ in app.service.demo.requests} == {"GET"}
+    finally:
+        fake.close()
+
+
+def test_parts_of_a_review_and_the_list_of_reviews_running_and_waiting(app, visit, monkeypatch):
+    """Issue #38: every part of a review with its files, state and time; and from any page the reviews running and waiting, with a link to each and Cancel."""
+    import re
+
+    from playwright.sync_api import expect
+    from test_ai import EMPTY, KEY, Fake, until
+
+    from review_workbench import review
+    monkeypatch.setitem(review.PROFILES, "quick", review.Profile("quick", "diff-1", 2500, 8, 1000))  # small requests, so the demo change has several parts
+    fake = Fake()
+    fake.pieces, fake.modes, fake.mode = EMPTY, ["held", "down"], "held"  # every answer waits to be let go; the second part fails
+    try:
+        with app.client() as c:
+            c.put("/api/ai/models/Fast", json={"address": fake.address, "model": "model-a", "key": KEY, "reviews_at_once": 1})
+            other = c.post("/api/open", json={"project": PROJECT, "iid": 43}).json()["revision"]
+        page = visit(app)
+        indicator = page.get_by_role("button", name=re.compile("^Reviews: "))
+        assert indicator.count() == 0  # nothing runs: nothing is shown
+        open_mr(page)
+        page.get_by_role("tab", name="AI", exact=True).click()
+        page.get_by_role("button", name="Review this version").click()
+        until(lambda: fake.holding() == 1)
+
+        # while running, the list is open: the running part with what it is doing, its time and the limit, the others waiting
+        parts = page.get_by_role("list", name="Parts").locator("> li")
+        parts.first.locator(".state", has_text="Running").wait_for()
+        n = parts.count()
+        assert n >= 3 and page.locator("details.parts").get_attribute("open") is not None
+        assert page.locator(".parts > summary").inner_text() == f"{n} parts: 1 running, {n - 1} waiting"
+        assert re.fullmatch(r"1\s+\d+ files?\s+Running\s+\d+ s\s+waiting for the model… · 10 min limit", parts.first.inner_text().strip())
+        assert re.fullmatch(r"2\s+\d+ files?\s+Waiting", parts.nth(1).inner_text().strip())
+        page.get_by_role("status").get_by_text(re.compile(rf"^Reviewing part 1 of {n}, waiting for the model… · \d+ s of 10 min")).wait_for()  # the line above it is as before
+        files = parts.first.locator(".files")
+        assert "docs/operations/payments-runbook.md" in files.get_attribute("title").split("\n")  # the names on hover, and when opened
+        files.click()
+        parts.first.locator("ul li", has_text="docs/operations/payments-runbook.md").wait_for()
+        files.click()
+        indicator.get_by_text("1 running", exact=True).wait_for()  # the top bar says so by itself
+
+        # a second merge request is reviewed with the same model, which takes one at once: it waits
+        with app.client() as c:
+            waiting = c.post(f"/api/revisions/{other}/ai/runs", json={"name": "Fast"}).json()["id"]
+        indicator.get_by_text("1 running · 1 waiting", exact=True).wait_for(timeout=15000)
+        indicator.click()
+        listed = page.get_by_role("dialog", name="Reviews running and waiting")
+        rows = listed.locator("li")
+        assert rows.count() == 2
+        assert re.fullmatch(rf"Retry temporary card failures\s+Cancel\s+{PROJECT} !42 · Version 1 \([0-9a-f]{{8}}\) · Fast\s+Running · part 1 of {n} · asked (just now|1 min ago)", rows.nth(0).inner_text().strip())
+        assert re.fullmatch(rf"Document the ledger client\s+Cancel\s+{PROJECT} !43 · Version 1 \([0-9a-f]{{8}}\) · Fast\s+Waiting · 1st in line for Fast · asked (just now|1 min ago)", rows.nth(1).inner_text().strip())
+        for scheme in ("light", "dark"):  # readable in both themes
+            page.emulate_media(color_scheme=scheme)
+            page.wait_for_timeout(100)
+            ink, paper = rows.nth(0).locator("a").evaluate("e => [getComputedStyle(e).color, getComputedStyle(e.closest('dialog')).backgroundColor]")
+            assert ink != paper and paper not in ("rgba(0, 0, 0, 0)", "transparent"), (scheme, ink, paper)
+        fake.release()  # part 1 is answered, part 2 fails, part 3 is held: the open list follows by itself
+        rows.nth(0).get_by_text(f"Running · part 3 of {n}").wait_for()
+        assert fake.holding() == 1 and len(fake.requests) == 3
+
+        # the link opens that merge request's AI tab; Cancel in the list ends the waiting review
+        rows.nth(1).get_by_role("link", name="Document the ledger client").click()
+        page.get_by_role("status").get_by_text(re.compile(r"^Waiting… · Fast \(model-a\)")).wait_for()
+        assert page.url.endswith(f"#/r/{other}/ai") and listed.count() == 0 and page.get_by_role("tab", name="AI", exact=True).get_attribute("aria-selected") == "true"
+        assert page.locator("details.parts").count() == 0  # it has no parts yet
+        page.keyboard.press("F1")  # the list is also a command
+        page.get_by_role("combobox", name="Command").fill("reviews running")
+        page.keyboard.press("Enter")
+        listed.get_by_role("button", name="Cancel the review of Document the ledger client").click()
+        expect(rows).to_have_count(1)
+        listed.get_by_role("button", name="Close").click()
+        page.get_by_role("status").get_by_text("Cancelled ·").wait_for()
+        with app.client() as c:
+            assert c.get(f"/api/ai/runs/{waiting}").json()["status"] == "CANCELLED"
+        indicator.get_by_text("1 running", exact=True).click()
+        rows.nth(0).get_by_role("link", name="Retry temporary card failures").click()
+        page.get_by_role("status").get_by_text(re.compile(rf"^Reviewing part 3 of {n}")).wait_for()
+
+        # the failed part shows its error; a narrow panel still shows every row whole
+        failed = parts.nth(1)
+        assert re.fullmatch(r"2\s+\d+ files?\s+Failed\s+(<1|\d+) s\s+The model service failed. It said: overloaded", failed.inner_text().strip())
+        assert re.fullmatch(r"1\s+\d+ files?\s+Done\s+(<1|\d+) s", parts.first.inner_text().strip())
+        for scheme in ("light", "dark"):
+            page.emulate_media(color_scheme=scheme)
+            page.wait_for_timeout(100)
+            colours = page.locator(".parts .state").evaluate_all("els => els.slice(0, 3).map(e => getComputedStyle(e).color)")
+            assert len(set(colours)) == 3, (scheme, colours)  # done, failed and running are told apart
+        divider = page.get_by_role("separator", name="Resize review panel").bounding_box()
+        page.mouse.move(divider["x"] + 2, divider["y"] + 300)
+        page.mouse.down()
+        page.mouse.move(divider["x"] + 1000, divider["y"] + 300, steps=5)
+        page.mouse.up()
+        page.wait_for_timeout(300)
+        assert page.locator("aside.side[aria-label=Review]").bounding_box()["width"] < 250
+        assert page.get_by_role("list", name="Parts").evaluate("e => e.scrollWidth <= e.clientWidth && [...e.querySelectorAll('summary > span')].every(s => s.getBoundingClientRect().height < 24)")
+
+        # once finished the list is folded, so that the findings stay on top; it opens again
+        for _ in range(n - 2):
+            until(lambda: fake.holding() == 1)
+            fake.release()
+        page.get_by_role("status").get_by_text("Partly completed ·").wait_for()
+        expect(page.locator("details.parts")).not_to_have_attribute("open", "")
+        assert page.locator(".parts > summary").inner_text() == f"{n} parts: {n - 1} done, 1 failed" and not parts.first.is_visible()
+        expect(indicator).to_have_count(0)  # nothing runs any more
+        page.locator(".parts > summary").click()
+        failed.get_by_text("It said: overloaded").wait_for()
+        assert parts.locator(".state").all_inner_texts() == ["Done", "Failed", *["Done"] * (n - 2)] and len(fake.requests) == n
+
+        # from the merge request list and from Settings too
+        with app.client() as c:
+            again = c.post(f"/api/revisions/{other}/ai/runs", json={"name": "Fast"}).json()["id"]
+        until(lambda: fake.holding() == 1)
+        page.get_by_role("link", name="Back to merge requests").click()
+        indicator.get_by_text("1 running", exact=True).wait_for()
+        page.get_by_role("link", name="Settings").click()
+        indicator.get_by_text("1 running", exact=True).click()
+        rows.nth(0).get_by_text("Running · part 1 of 1").wait_for()
+        rows.nth(0).get_by_role("link", name="Document the ledger client").click()
+        page.get_by_role("status").get_by_text(re.compile(r"^Reviewing part 1 of 1, waiting for the model…")).wait_for()  # opened on the AI tab straight away; regression: it showed the review this page had seen last, not the one asked for elsewhere
+        indicator.click()
+        listed.get_by_role("button", name="Cancel the review of Document the ledger client").click()
+        listed.get_by_text("No review is running or waiting.").wait_for()
+        listed.get_by_role("button", name="Close").click()
+        page.get_by_role("status").get_by_text("Cancelled ·").wait_for()
+        expect(indicator).to_have_count(0)
+        with app.client() as c:
+            assert c.get(f"/api/ai/runs/{again}").json()["status"] == "CANCELLED"
+        assert {m for m, _ in app.service.demo.requests} <= {"GET"}
     finally:
         fake.close()

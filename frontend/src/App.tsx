@@ -43,6 +43,6 @@ function Main() {
   if (status.error || prefs.error) return <main className="gate"><Failure error={status.error ?? prefs.error} retry={() => { status.refetch(); prefs.refetch() }} /></main>
   if (!status.data || !prefs.data) return <Busy>Loading…</Busy>
   if ((!status.data.demo && (!status.data.url || !status.data.token)) || hash.startsWith('#/settings')) return <Setup status={status.data} hash={hash} changed={() => { client.removeQueries({ type: 'inactive' }); client.invalidateQueries() }} />
-  const m = hash.match(/^#\/r\/(\d+)$/)
-  return m ? <Workbench key={m[1]} id={+m[1]} prefs={prefs.data} save={save} demo={status.data.demo} /> : <Home status={status.data} />
+  const m = hash.match(/^#\/r\/(\d+)(\/ai)?$/)  // /ai: with the AI tab open, as the list of reviews links to it
+  return m ? <Workbench key={m[1]} id={+m[1]} prefs={prefs.data} save={save} demo={status.data.demo} ai={!!m[2]} /> : <Home status={status.data} />
 }

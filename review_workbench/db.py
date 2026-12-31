@@ -72,6 +72,8 @@ MIGRATIONS = [
     # What the model read by itself while answering (issue #36, AD-29): one line per tool call, as shown, never what the tool returned; and a note
     # when the model service refused tool calling and the question was answered without tools.
     ["ALTER TABLE chat_message ADD COLUMN steps TEXT NOT NULL DEFAULT '[]'", "ALTER TABLE chat_message ADD COLUMN note TEXT"],
+    # Per model, how many reviews using it run at the same time; the others wait in the order asked (issue #38, AD-30).
+    ["ALTER TABLE ai_model ADD COLUMN reviews_at_once INTEGER NOT NULL DEFAULT 2"],
 ]
 
 
